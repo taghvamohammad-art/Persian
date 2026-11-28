@@ -113,6 +113,20 @@ func TunnelBytes() string {
 	return bridgeBytes()
 }
 
+// AppBytes: "up down", what the apps sent into and got out of the Linux
+// tunnels so far (all of them, Xray and AmneziaWG; the caller counts the
+// change). The same as the servers count for the user's volume, unlike the
+// phone's own network counters, which add the tunnel's overhead and this
+// app's own checks.
+func AppBytes() string {
+	up, down := awgAppUp.Load(), awgAppDown.Load()
+	var xu, xd int64
+	if _, err := fmt.Sscanf(bridgeBytes(), "%d %d", &xu, &xd); err == nil && xu >= 0 && xd >= 0 {
+		up, down = up+xu, down+xd
+	}
+	return fmt.Sprintf("%d %d", up, down)
+}
+
 // Running is the protocol type in use ("" when stopped).
 func Running() string {
 	mu.Lock()

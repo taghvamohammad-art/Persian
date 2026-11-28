@@ -12,6 +12,10 @@ internal object SessionTraffic {
     internal val downloaded = AtomicLong(0)
     internal val uploaded = AtomicLong(0)
 
+    /** Linux tunnels: this app's bytes on the phone's real network (overhead and checks included), for diagnostics */
+    internal val rawDownloaded = AtomicLong(0)
+    internal val rawUploaded = AtomicLong(0)
+
     /** wall-clock ms when the tunnel first came up in this session, 0 = not yet */
     @Volatile internal var connectedSince = 0L
 
@@ -25,6 +29,8 @@ internal object SessionTraffic {
         authFailures = 0
         downloaded.set(0)
         uploaded.set(0)
+        rawDownloaded.set(0)
+        rawUploaded.set(0)
         connectedSince = 0L
         protocol = ""
     }

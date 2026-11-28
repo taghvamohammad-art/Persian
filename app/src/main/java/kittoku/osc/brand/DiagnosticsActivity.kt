@@ -160,6 +160,10 @@ class DiagnosticsActivity : AppCompatActivity() {
         line("VPN: ${if (connected) "وصل" else "وصل نیست"} · protocol: ${SessionTraffic.protocol.ifEmpty { "-" }}" +
             " · engine: ${engine.ifEmpty { "-" }}")
         line("traffic: ↓ ${bytes(SessionTraffic.downloaded.get())}  ↑ ${bytes(SessionTraffic.uploaded.get())}")
+        if (SessionTraffic.rawDownloaded.get() + SessionTraffic.rawUploaded.get() > 0) {
+            line("  on the phone's network (overhead + checks): ↓ ${bytes(SessionTraffic.rawDownloaded.get())}" +
+                "  ↑ ${bytes(SessionTraffic.rawUploaded.get())}")
+        }
         val excluded = BrandSession.excludedApps(prefs).size
         val shielded = BrandSession.shieldedApps(prefs).size
         if (excluded + shielded > 0) line("apps outside VPN: $excluded · shield: $shielded")

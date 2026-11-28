@@ -3,6 +3,7 @@ package pvcore
 import (
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/amnezia-vpn/amneziawg-go/tun"
@@ -37,6 +38,9 @@ const (
 
 const liveID = 0x7077
 
+// the apps' own packets through AmneziaWG tunnels so far (not our pings)
+var awgAppUp, awgAppDown atomic.Int64
+
 // liveAnswerWait: the time a ping has for its answer once it has left.
 var liveAnswerWait = 3 * time.Second
 
@@ -57,7 +61,11 @@ func (t *liveTun) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 		return 1, nil
 	default:
 	}
-	return t.Device.Read(bufs, sizes, offset)
+	n, err := t.Device.Read(bufs, sizes, offset)
+	for i := 0; i < n; i++ {
+		awgAppUp.Add(int64(sizes[i]))
+	}
+	return n, err
 }
 
 func (t *liveTun) Write(bufs [][]byte, offset int) (int, error) {
@@ -77,6 +85,9 @@ func (t *liveTun) Write(bufs [][]byte, offset int) (int, error) {
 	}
 	if _, err := t.Device.Write(keep, offset); err != nil {
 		return 0, err
+	}
+	for _, b := range keep {
+		awgAppDown.Add(int64(len(b) - offset))
 	}
 	return len(bufs), nil
 }

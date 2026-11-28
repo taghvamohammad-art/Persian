@@ -391,22 +391,41 @@ internal class LinuxTunnel(
         }
     }
 
-    /** Engine traffic is this app's own traffic on the real network. */
+    /**
+     * The notification shows what the apps sent and got through the tunnel
+     * (as the servers count it for the user's volume, and as SSTP shows it);
+     * this app's own traffic on the real network, with the tunnel's overhead
+     * and the checks, is kept for diagnostics.
+     */
     private fun startTrafficCounter() {
         trafficJob?.cancel()
         trafficJob = service.scope.launch {
+            fun app(): Pair<Long, Long>? {
+                val p = runCatching { Pvcore.appBytes() }.getOrDefault("").trim().split(" ")
+                val up = p.getOrNull(0)?.toLongOrNull() ?: return null
+                val down = p.getOrNull(1)?.toLongOrNull() ?: return null
+                return up to down
+            }
             val uid = Process.myUid()
             var rx = TrafficStats.getUidRxBytes(uid)
             var tx = TrafficStats.getUidTxBytes(uid)
-            if (rx < 0 || tx < 0) return@launch      // not supported on this phone
+            var last = app()
             while (isActive) {
                 delay(2_000)
-                val nrx = TrafficStats.getUidRxBytes(uid)
-                val ntx = TrafficStats.getUidTxBytes(uid)
-                if (nrx >= rx) SessionTraffic.downloaded.addAndGet(nrx - rx)
-                if (ntx >= tx) SessionTraffic.uploaded.addAndGet(ntx - tx)
-                rx = nrx
-                tx = ntx
+                val now = app()
+                if (now != null && last != null) {
+                    if (now.first >= last.first) SessionTraffic.uploaded.addAndGet(now.first - last.first)
+                    if (now.second >= last.second) SessionTraffic.downloaded.addAndGet(now.second - last.second)
+                }
+                if (now != null) last = now
+                if (rx >= 0 && tx >= 0) {
+                    val nrx = TrafficStats.getUidRxBytes(uid)
+                    val ntx = TrafficStats.getUidTxBytes(uid)
+                    if (nrx >= rx) SessionTraffic.rawDownloaded.addAndGet(nrx - rx)
+                    if (ntx >= tx) SessionTraffic.rawUploaded.addAndGet(ntx - tx)
+                    rx = nrx
+                    tx = ntx
+                }
             }
         }
     }
