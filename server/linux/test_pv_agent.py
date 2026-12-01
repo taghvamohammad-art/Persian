@@ -300,10 +300,13 @@ class AgentTests(unittest.TestCase):
         agent.cfg["access_log"] = log_path
         agent.cfg["status_file"] = os.path.join(os.path.dirname(agent.state_path), "status.json")
         with open(log_path, "w") as f:
-            f.write("2026/11/09 20:11:23.6 from tcp:1.2.3.4:5 accepted tcp:a:443 [vless-vision >> direct] email: 25G00001\n"
-                    "2026/11/09 20:11:24.6 from tcp:1.2.3.4:6 accepted tcp:b:443 [hy2 -> direct] email: 25g00002@hy2\n"
-                    "2026/11/09 20:11:25.6 from tcp:1.2.3.4:7 accepted tcp:c:443 [vless-vision >> direct] email: 25g00003\n"
-                    "2026/11/09 20:11:26.6 from tcp:1.2.3.4:8 accepted tcp:d:443 [vless-vision >> direct] email: 25g00001\n")
+            for _ in range(pa.ONLINE_MIN_HITS):          # real use: several connections each
+                f.write("2026/11/09 20:11:23.6 from tcp:1.2.3.4:5 accepted tcp:a:443 [vless-vision >> direct] email: 25G00001\n"
+                        "2026/11/09 20:11:24.6 from tcp:1.2.3.4:6 accepted tcp:b:443 [hy2 -> direct] email: 25g00002@hy2\n"
+                        "2026/11/09 20:11:25.6 from tcp:1.2.3.4:7 accepted tcp:c:443 [vless-vision >> direct] email: 25g00003\n")
+            # a probe only (another server's user trying this one): not online here
+            f.write("2026/11/09 20:11:26.6 from tcp:1.2.3.4:8 accepted tcp:d:443 [vless-vision >> direct] email: 25g00004\n"
+                    "2026/11/09 20:11:26.7 from tcp:1.2.3.4:9 accepted tcp:d:443 [vless-xhttp >> direct] email: 25g00004@vless-xhttp\n")
         st = agent.write_status(1000)
         self.assertEqual(st["by_protocol"], {"vless-vision": 2, "hy2": 1})
         self.assertEqual(st["users_online"], 3)
@@ -338,7 +341,7 @@ class AgentTests(unittest.TestCase):
         agent, srv = self.make({})
         agent.cfg["access_log"] = os.path.join(os.path.dirname(agent.state_path), "none.log")
         agent.cfg["status_file"] = os.path.join(os.path.dirname(agent.state_path), "status.json")
-        agent.state["seen"] = {"25g00001|hy2": 990}
+        agent.state["seen"] = {"25g00001|hy2": [990, pa.ONLINE_MIN_HITS]}
         st = agent.write_status(1000)
         self.assertEqual(st["by_protocol"], {"hy2": 1})
 

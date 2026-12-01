@@ -57,6 +57,12 @@ def split_email(email):
 ACCESS_LOG = "/var/log/xray/access.log"
 STATUS_FILE = "/var/lib/pv-agent/status.json"
 ONLINE_WINDOW = 180      # a user seen in the last 3 minutes counts as connected
+# ...with real use, not only the app's probes (a probe of another server, or
+# the diagnostics' probe of every server, showed the user on two servers): a
+# user's hits on this server, all protocols together, in the window. A hit is
+# an Xray connection or 16 KB through AmneziaWG; a probe of every protocol
+# makes about one each.
+ONLINE_MIN_HITS = 5
 IDLE_STOP = 300          # seconds without traffic before the accounting session is closed
 MIN_START = 100 * 1024   # bytes before a User Manager session is opened: the app's probes of
                          # every protocol and server are a few KB and must not take a
@@ -709,9 +715,14 @@ class Agent:
     def main_protocols(seen):
         """One entry per user: the protocol used last (most used on a tie);
         the others are the ones the app tried while connecting."""
-        best = {}
+        best, total = {}, {}
+        for key, (t, hits) in seen.items():
+            user = key.split("|", 1)[0]
+            total[user] = total.get(user, 0) + hits
         for key, (t, hits) in seen.items():
             user, protocol = key.split("|", 1)
+            if total[user] < ONLINE_MIN_HITS:
+                continue                       # only the app's probes here
             if user not in best or (t, hits) > (best[user]["last"], best[user]["hits"]):
                 best[user] = {"user": user, "protocol": protocol, "last": int(t), "hits": hits}
         return best
