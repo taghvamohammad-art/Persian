@@ -64,6 +64,39 @@ func routerTLS() *tls.Config {
 	}
 }
 
+func routerCertPath(host string) string {
+	pd := os.Getenv("ProgramData")
+	if pd == "" {
+		pd = `C:\ProgramData`
+	}
+	return filepath.Join(pd, "PersianVPN", "router-"+strings.NewReplacer(":", "_", "/", "_").Replace(host)+".cer")
+}
+
+func saveRouterCert(host string, leaf *x509.Certificate) {
+	p := routerCertPath(host)
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	os.WriteFile(p, leaf.Raw, 0o644)
+}
+
+// savedRouterCert: the one saved by saveRouterCert, if still in the pins.
+func savedRouterCert(host string, pins []string) *x509.Certificate {
+	raw, err := os.ReadFile(routerCertPath(host))
+	if err != nil {
+		return nil
+	}
+	leaf, err := x509.ParseCertificate(raw)
+	if err != nil {
+		return nil
+	}
+	sum := sha256.Sum256(leaf.Raw)
+	for _, p := range pins {
+		if strings.EqualFold(strings.ReplaceAll(p, ":", ""), hex.EncodeToString(sum[:])) {
+			return leaf
+		}
+	}
+	return nil
+}
+
 func trustRouter(host string, port int, pins []string) (*x509.Certificate, error) {
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 8 * time.Second}, "tcp",
 		net.JoinHostPort(host, strconv.Itoa(port)), routerTLS())
@@ -181,9 +214,17 @@ func startSstp(cfg *pvcore.SignedConfig, user, pass string) (string, error) {
 		note("sstp: trying %s (%s:%d)", sv.Name, sv.Host, port)
 		leaf, err := trustRouter(sv.Host, port, cfg.SstpPins)
 		if err != nil {
-			lastErr = err
+			// the certificate from an earlier connection (Windows already
+			// trusts it): Windows' own SSTP client says hello differently,
+			// so it may still get through where this check did not
 			note("sstp: %s: certificate: %s", sv.Name, err)
-			continue
+			if leaf = savedRouterCert(sv.Host, cfg.SstpPins); leaf == nil {
+				lastErr = err
+				continue
+			}
+			note("sstp: %s: using the certificate saved from an earlier connection", sv.Name)
+		} else {
+			saveRouterCert(sv.Host, leaf)
 		}
 		addr := sstpAddress(sv.Host, leaf)
 		pinHostsEntry(addr, sv.Host)
