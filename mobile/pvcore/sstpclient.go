@@ -169,10 +169,11 @@ func (s *SstpConn) handshake(host, user, pass string) error {
 		}
 		switch typ {
 		case 2: // ack: attribute crypto binding request
-			if len(body) < 4+40 || body[5] != 4 {
-				return errors.New("sstp: bad connect ack")
+			// body: the attributes; [reserved, id 4, length 40, 3 reserved, bitmask, nonce 32]
+			if len(body) < 40 || body[1] != 4 {
+				return fmt.Errorf("sstp: bad connect ack (%d bytes, attribute %d)", len(body), body[min(1, len(body)-1)])
 			}
-			a := body[4:]
+			a := body
 			bitmask := a[7]
 			nonce = append([]byte(nil), a[8:40]...)
 			hashSHA256 = bitmask&2 != 0
