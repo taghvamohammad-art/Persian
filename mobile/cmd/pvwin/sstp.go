@@ -43,9 +43,30 @@ func powershell(script string) (string, error) {
 func psQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
 
 // trustRouter fetches the certificate, checks the pins, trusts it.
+// routerTLS: only to read the router's certificate (it is checked against
+// the signed pins below), so every suite and version Windows' own SSTP client
+// could use is offered. Go's defaults leave out RSA key exchange and offer a
+// post-quantum key share, and the router refused that hello ("handshake
+// failure"), so the certificate was never read and SSTP never started.
+func routerTLS() *tls.Config {
+	var suites []uint16
+	for _, c := range tls.CipherSuites() {
+		suites = append(suites, c.ID)
+	}
+	for _, c := range tls.InsecureCipherSuites() {
+		suites = append(suites, c.ID)
+	}
+	return &tls.Config{
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS10,
+		CipherSuites:       suites,
+		CurvePreferences:   []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521},
+	}
+}
+
 func trustRouter(host string, port int, pins []string) (*x509.Certificate, error) {
 	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 8 * time.Second}, "tcp",
-		net.JoinHostPort(host, strconv.Itoa(port)), &tls.Config{InsecureSkipVerify: true})
+		net.JoinHostPort(host, strconv.Itoa(port)), routerTLS())
 	if err != nil {
 		return nil, err
 	}
