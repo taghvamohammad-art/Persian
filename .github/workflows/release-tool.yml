@@ -34,6 +34,16 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
 
+      # the Windows app's own SSTP client is checked against these routers too
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: mobile/go.sum
+
+      - name: Fetch the engine's modules
+        working-directory: mobile
+        run: go mod download
+
       - name: Unit tests
         working-directory: tools/release_tool
         run: python -m unittest test_backup test_provision test_backuptunnel test_settings test_mtxray test_settingsync test_toolbackup test_linux_adopt -v

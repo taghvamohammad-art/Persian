@@ -37,31 +37,11 @@ func StartAwgWindows(serverJSON, user, pass string) error {
 	if !endpoint.Is4() {
 		return fmt.Errorf("awg: server address %v is not IPv4", endpoint)
 	}
-	// the real default route, before ours exists
 	family := winipcfg.AddressFamily(windows.AF_INET)
-	rows, err := winipcfg.GetIPForwardTable2(family)
+	realLUID, gateway, err := realDefaultRoute()
 	if err != nil {
-		return fmt.Errorf("awg: routes: %w", err)
+		return fmt.Errorf("awg: %w", err)
 	}
-	var via *winipcfg.MibIPforwardRow2
-	best := ^uint32(0)
-	for i := range rows {
-		r := &rows[i]
-		if r.DestinationPrefix.PrefixLength != 0 {
-			continue
-		}
-		metric := r.Metric
-		if ipif, err := r.InterfaceLUID.IPInterface(family); err == nil {
-			metric += ipif.Metric
-		}
-		if metric < best {
-			best, via = metric, r
-		}
-	}
-	if via == nil {
-		return fmt.Errorf("awg: no default route")
-	}
-	realLUID, gateway := via.InterfaceLUID, via.NextHop.Addr()
 
 	tdev, err := tun.CreateTUN(WinAwgName, 1280)
 	if err != nil {
@@ -108,4 +88,36 @@ func StartAwgWindows(serverJSON, user, pass string) error {
 	}
 	extraStop = cleanup
 	return nil
+}
+
+// realDefaultRoute: the real network's default route, before ours exists.
+func realDefaultRoute() (winipcfg.LUID, netip.Addr, error) {
+	family := winipcfg.AddressFamily(windows.AF_INET)
+	rows, err := winipcfg.GetIPForwardTable2(family)
+	if err != nil {
+		return 0, netip.Addr{}, fmt.Errorf("routes: %w", err)
+	}
+	var via *winipcfg.MibIPforwardRow2
+	best := ^uint32(0)
+	for i := range rows {
+		r := &rows[i]
+		if r.DestinationPrefix.PrefixLength != 0 {
+			continue
+		}
+		// not one of our own adapters (left from a tunnel that is going away)
+		if alias, err := r.InterfaceLUID.Interface(); err == nil && strings.HasPrefix(alias.Alias(), "Persian VPN") {
+			continue
+		}
+		metric := r.Metric
+		if ipif, err := r.InterfaceLUID.IPInterface(family); err == nil {
+			metric += ipif.Metric
+		}
+		if metric < best {
+			best, via = metric, r
+		}
+	}
+	if via == nil {
+		return 0, netip.Addr{}, fmt.Errorf("no default route")
+	}
+	return via.InterfaceLUID, via.NextHop.Addr(), nil
 }

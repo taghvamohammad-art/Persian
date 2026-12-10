@@ -267,6 +267,24 @@ def sstp_login(name, user=UM_USER, password=UM_PASS):
         raise SystemExit("SSTP login via %s FAILED" % name)
     print("SSTP login via %s OK" % name)
     time.sleep(3)
+    own_sstp(name, user, password)
+
+
+def own_sstp(name, user, password):
+    """The Windows app's own SSTP client (mobile/pvcore/sstpclient.go): log in,
+    a wrong password refused, a ping to the router through the tunnel."""
+    import shutil
+    if not shutil.which("go"):
+        print("own SSTP client: no Go here, skipped")
+        return
+    step("own SSTP client via %s" % name)
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "mobile")
+    r = subprocess.run(["go", "run", "./pvcore/cmd/sstpcheck", "-host", "127.0.0.1", "-port", str(VM[name]["sstp"]),
+                        "-user", user, "-pass", password], cwd=here, capture_output=True, text=True, timeout=900)
+    print((r.stdout + r.stderr)[-2000:])
+    if r.returncode != 0 or "OK: ping" not in r.stdout:
+        raise SystemExit("own SSTP client via %s FAILED" % name)
+    time.sleep(3)
 
 
 # ---------------------------------------------------------------- the whole flow

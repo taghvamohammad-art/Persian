@@ -367,6 +367,9 @@ func start(chosen []choice, user, pass string, bypass []string) ([]string, error
 
 // sstpCheck: through Windows' own routes, which the SSTP connection owns.
 func sstpCheck() int {
+	if sstpOwn && !pvcore.SstpAlive() {
+		return -1 // the engine's own session has ended
+	}
 	c := &http.Client{Timeout: 10 * time.Second}
 	t := time.Now()
 	r, err := c.Get(pvcore.ProbeURL)
@@ -448,7 +451,7 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 		fullNext = !up
 		sstp := false
 		if !up && len(cfg.Servers) > 0 {
-			// the last resort: Windows' own SSTP client to the MikroTik
+			// the last resort: SSTP to the MikroTik (the engine's own client, then Windows')
 			if name, err := startSstp(cfg, user, pass); err == nil {
 				names, up, sstp = []string{name}, true, true
 			} else {

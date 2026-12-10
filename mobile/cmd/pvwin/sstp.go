@@ -212,6 +212,19 @@ func startSstp(cfg *pvcore.SignedConfig, user, pass string) (string, error) {
 			port = 443
 		}
 		note("sstp: trying %s (%s:%d)", sv.Name, sv.Host, port)
+		// the engine's own SSTP client first (some networks drop Windows'
+		// own one, while the phones' client gets through)
+		err := pvcore.StartSstpWindows(sv.Host, port, cfg.SstpPins, user, pass)
+		if err == nil {
+			sstpOwn = true
+			note("sstp: connected to %s (own client)", sv.Name)
+			return sv.Name + "/sstp", nil
+		}
+		lastErr = err
+		note("sstp: %s: own client: %s", sv.Name, err)
+		if strings.Contains(err.Error(), "(691)") {
+			continue // the login itself was refused: Windows' client would be too
+		}
 		leaf, err := trustRouter(sv.Host, port, cfg.SstpPins)
 		if err != nil {
 			// the certificate from an earlier connection (Windows already
@@ -250,10 +263,14 @@ func startSstp(cfg *pvcore.SignedConfig, user, pass string) (string, error) {
 			note("sstp: %s: %s", sv.Name, lastErr)
 			continue
 		}
-		note("sstp: connected to %s", sv.Name)
+		sstpOwn = false
+		note("sstp: connected to %s (Windows' client)", sv.Name)
 		return sv.Name + "/sstp", nil
 	}
 	return "", lastErr
 }
+
+// sstpOwn: the SSTP in use is the engine's own client (not rasdial).
+var sstpOwn bool
 
 func stopSstp() { hidden("rasdial", sstpName, "/disconnect", "/phonebook:"+allPhonebook()).Run() }
