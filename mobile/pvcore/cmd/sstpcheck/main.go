@@ -38,7 +38,10 @@ func main() {
 	pass := flag.String("pass", "", "")
 	flag.Parse()
 	// the pin: the certificate the router shows now (a test router)
-	c, err := tls.Dial("tcp", net.JoinHostPort(*host, strconv.Itoa(*port)), &tls.Config{InsecureSkipVerify: true})
+	// (RouterOS refuses Go's default hello: the engine's own TLS settings)
+	tc := pvcore.SstpTLS(nil)
+	tc.VerifyConnection = nil
+	c, err := tls.Dial("tcp", net.JoinHostPort(*host, strconv.Itoa(*port)), tc)
 	if err != nil {
 		fmt.Println("tls:", err)
 		os.Exit(1)
