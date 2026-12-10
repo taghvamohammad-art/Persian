@@ -139,6 +139,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - run: .github/scripts/prune-artifacts.sh PersianVPN-Windows
+      - run: .github/scripts/prune-artifacts.sh --older PersianVPN-Windows --own pvwin screenshots-client
         env:
           GH_TOKEN: ${{ github.token }}

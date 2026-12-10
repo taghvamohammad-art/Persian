@@ -256,6 +256,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - run: .github/scripts/prune-artifacts.sh PersianVPN-Release
+      - run: .github/scripts/prune-artifacts.sh --older PersianVPN-Release --own screenshots-tool
         env:
           GH_TOKEN: ${{ github.token }}

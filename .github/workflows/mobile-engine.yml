@@ -49,3 +49,19 @@ jobs:
             mobile/pvcore.aar
             mobile/go.mod
             mobile/go.sum
+
+  # only a build check: its copy is not kept (storage quota)
+  prune:
+    needs: aar
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: .github/scripts/prune-artifacts.sh --own pvcore-aar
+        env:
+          GH_TOKEN: ${{ github.token }}

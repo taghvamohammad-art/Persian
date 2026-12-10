@@ -127,6 +127,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - run: .github/scripts/prune-artifacts.sh persian-vpn persian-vpn-apk
+      - run: .github/scripts/prune-artifacts.sh --older persian-vpn persian-vpn-apk persian-vpn-tester --own pvcore-aar
         env:
           GH_TOKEN: ${{ github.token }}

@@ -157,6 +157,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: .github/scripts
-      - run: .github/scripts/prune-artifacts.sh Persian-Admin
+      - run: .github/scripts/prune-artifacts.sh --older Persian-Admin
         env:
           GH_TOKEN: ${{ github.token }}
