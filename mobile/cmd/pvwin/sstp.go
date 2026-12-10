@@ -115,16 +115,53 @@ func pinHostsEntry(name, ip string) {
 	os.WriteFile(path, []byte(strings.Join(keep, "\r\n")), 0o644)
 }
 
+// allPhonebook: where an -AllUserConnection entry lives; rasdial looks in the
+// caller's own phonebook unless told, and the service runs as SYSTEM.
+func allPhonebook() string {
+	pd := os.Getenv("ProgramData")
+	if pd == "" {
+		pd = `C:\ProgramData`
+	}
+	return filepath.Join(pd, "Microsoft", "Network", "Connections", "Pbk", "rasphone.pbk")
+}
+
+// noRevocationCheck: Windows' SSTP client refuses a certificate whose
+// revocation it cannot check (0x80092013), and the router's self-signed one
+// names no list to check. Set once (only for SSTP); the SSTP service is
+// restarted so it takes effect.
+var revocationDone bool
+
+func noRevocationCheck() {
+	if revocationDone {
+		return
+	}
+	revocationDone = true
+	const key = `HKLM\SYSTEM\CurrentControlSet\Services\SstpSvc\Parameters`
+	out, _ := hidden("reg", "query", key, "/v", "NoCertRevocationCheck").CombinedOutput()
+	if strings.Contains(string(out), "0x1") {
+		return
+	}
+	if out, err := hidden("reg", "add", key, "/v", "NoCertRevocationCheck", "/t", "REG_DWORD", "/d", "1", "/f").CombinedOutput(); err != nil {
+		note("sstp: registry: %s", strings.TrimSpace(string(out)))
+		return
+	}
+	powershell("Restart-Service SstpSvc -Force -ErrorAction SilentlyContinue")
+	note("sstp: certificate revocation check off for SSTP")
+}
+
 func startSstp(cfg *pvcore.SignedConfig, user, pass string) (string, error) {
 	var lastErr error = fmt.Errorf("no SSTP server")
+	noRevocationCheck()
 	for _, sv := range cfg.Servers {
 		port := sv.Port
 		if port == 0 {
 			port = 443
 		}
+		note("sstp: trying %s (%s:%d)", sv.Name, sv.Host, port)
 		leaf, err := trustRouter(sv.Host, port, cfg.SstpPins)
 		if err != nil {
 			lastErr = err
+			note("sstp: %s: certificate: %s", sv.Name, err)
 			continue
 		}
 		addr := sstpAddress(sv.Host, leaf)
@@ -132,23 +169,29 @@ func startSstp(cfg *pvcore.SignedConfig, user, pass string) (string, error) {
 		if port != 443 {
 			addr = net.JoinHostPort(addr, strconv.Itoa(port))
 		}
-		hidden("rasdial", sstpName, "/disconnect").Run()
+		hidden("rasdial", sstpName, "/disconnect", "/phonebook:"+allPhonebook()).Run()
 		script := fmt.Sprintf("Remove-VpnConnection -Name %[1]s -AllUserConnection -Force -ErrorAction SilentlyContinue; "+
 			"Add-VpnConnection -Name %[1]s -ServerAddress %[2]s -TunnelType Sstp -EncryptionLevel Required "+
 			"-AuthenticationMethod MSChapv2 -AllUserConnection -RememberCredential:$false -Force",
 			psQuote(sstpName), psQuote(addr))
 		if out, err := powershell(script); err != nil {
 			lastErr = fmt.Errorf("vpn connection: %s", strings.TrimSpace(out))
+			note("sstp: %s: %s", sv.Name, lastErr)
 			continue
 		}
-		out, err := hidden("rasdial", sstpName, user, pass).CombinedOutput()
+		out, err := hidden("rasdial", sstpName, user, pass, "/phonebook:"+allPhonebook()).CombinedOutput()
 		if err != nil {
+			// the password is not in rasdial's output; the error number is
+			// (691: user or password refused by User Manager, 0x80092013 and
+			// 0x800B0109: certificate, 807/809: network or port)
 			lastErr = fmt.Errorf("rasdial: %s", strings.TrimSpace(string(out)))
+			note("sstp: %s: %s", sv.Name, lastErr)
 			continue
 		}
+		note("sstp: connected to %s", sv.Name)
 		return sv.Name + "/sstp", nil
 	}
 	return "", lastErr
 }
 
-func stopSstp() { hidden("rasdial", sstpName, "/disconnect").Run() }
+func stopSstp() { hidden("rasdial", sstpName, "/disconnect", "/phonebook:"+allPhonebook()).Run() }
