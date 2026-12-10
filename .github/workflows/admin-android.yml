@@ -141,5 +141,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Persian-Admin-${{ github.run_number }}
+          retention-days: 30
           path: tools/admin_android/build/apk/*.apk
           if-no-files-found: error

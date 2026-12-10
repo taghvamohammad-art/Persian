@@ -34,6 +34,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pvwin
+          retention-days: 7
           path: |
             pvwin.exe
             wintun.dll
@@ -98,6 +99,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots-client
+          retention-days: 3
           path: shots
           if-no-files-found: warn
       - name: Build exe
@@ -118,6 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PersianVPN-Windows
+          retention-days: 30
           path: |
             dist/PersianVPN.exe
             dist/pvwin.exe
