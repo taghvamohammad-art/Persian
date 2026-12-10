@@ -42,7 +42,7 @@ jobs:
 
       - name: Fetch the engine's modules
         working-directory: mobile
-        run: go mod download
+        run: go mod tidy
 
       - name: Unit tests
         working-directory: tools/release_tool
