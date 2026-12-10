@@ -53,7 +53,8 @@ jobs:
   # only a build check: its copy is not kept (storage quota)
   prune:
     needs: aar
-    if: always()
+    # not when the APK build calls this (its apk job still needs the aar)
+    if: always() && github.workflow == 'Mobile engine (pvcore.aar)'
     runs-on: ubuntu-latest
     permissions:
       actions: write
