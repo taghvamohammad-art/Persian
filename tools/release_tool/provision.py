@@ -526,3 +526,49 @@ def add_linux_server(cfg, entry):
     servers.append(entry)
     out["linux_servers"] = servers
     return out
+
+
+# ---- which protocols the apps are given ---------------------------------
+# The owner turns protocols on and off for everyone (to find which one gets
+# the servers noticed): the config keeps every server's full entry in
+# "linux_servers_all", and "linux_servers", which the apps read, holds only
+# the protocols that are on. Nothing changes on the servers.
+
+PROTOCOL_KINDS = [
+    ("vless-reality-vision", "Reality (Vision)"),
+    ("vless-xhttp-reality", "XHTTP"),
+    ("amneziawg", "AmneziaWG"),
+    ("hysteria2", "Hysteria2"),
+    ("shadowsocks-2022", "Shadowsocks"),
+    ("vless-xhttp-cdn", "CDN (Cloudflare)"),
+    ("vless-dns", "تونل DNS"),
+]
+# before anyone chose: Shadowsocks and Hysteria2 off (as they had been)
+DEFAULT_OFF = ["hysteria2", "shadowsocks-2022"]
+
+
+def protocols_off(cfg):
+    off = cfg.get("protocols_off")
+    return list(DEFAULT_OFF if off is None else off)
+
+
+def apply_protocol_choice(cfg):
+    """Fills linux_servers_all with each server's full entry (what was just
+    published for it, plus protocols kept from before that are off now) and
+    leaves in linux_servers only the protocols that are on. Run before each
+    signing; servers removed from linux_servers leave linux_servers_all too."""
+    off = set(protocols_off(cfg))
+    full = {e.get("host"): e for e in cfg.get("linux_servers_all") or []}
+    merged, shown = [], []
+    for e in cfg.get("linux_servers") or []:
+        have = {x.get("type") for x in e.get("protocols", [])}
+        kept = [x for x in (full.get(e.get("host")) or {}).get("protocols", []) if x.get("type") not in have]
+        whole = dict(e, protocols=list(e.get("protocols", [])) + kept)
+        merged.append(whole)
+        on = [x for x in whole["protocols"] if x.get("type") not in off]
+        if on:                         # a server with nothing on is left out (the apps stay on SSTP)
+            shown.append(dict(whole, protocols=on))
+    cfg["linux_servers_all"] = merged
+    cfg["linux_servers"] = shown
+    cfg["protocols_off"] = sorted(off)
+    return cfg

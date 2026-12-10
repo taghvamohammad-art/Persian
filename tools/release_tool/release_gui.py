@@ -1673,7 +1673,9 @@ class ServicesPage(RouterPage):
             import json
             import shutil
             new_cfg = ws.load_config()
+            # full entries (with the protocols turned off for the apps too)
             entries = {e.get("host"): e for e in new_cfg.get("linux_servers", [])}
+            entries.update({e.get("host"): e for e in new_cfg.get("linux_servers_all", []) if e.get("host") in entries})
             done = {}
             for r in servers:
                 log("— %s" % r["host"])
@@ -2739,6 +2741,11 @@ class MainWindow(QMainWindow, FeaturesMixin):
         self.btn_cfg.setToolTip("بعد از تغییر سرورها در config.json پوشه‌ی کاری")
         self.btn_cfg.clicked.connect(self.publish_config_only)
         l3.addWidget(self.btn_cfg)
+        self.btn_protos = QPushButton("🎛  پروتکل‌های فعال برای کاربران…")
+        self.btn_protos.setCursor(Qt.PointingHandCursor)
+        self.btn_protos.setToolTip("کدام پروتکل‌ها به اپ‌ها داده شود (برای پیدا کردن پروتکل مشکل‌ساز، یکی‌یکی)")
+        self.btn_protos.clicked.connect(self.choose_protocols)
+        l3.addWidget(self.btn_protos)
         self.btn_win = QPushButton("🖥  انتشار نسخه‌ی ویندوز…")
         self.btn_win.setCursor(Qt.PointingHandCursor)
         self.btn_win.setToolTip("فایل «PersianVPN-Windows» از GitHub (بخش Actions ← Windows client)")
@@ -3229,6 +3236,68 @@ class MainWindow(QMainWindow, FeaturesMixin):
             self.set_busy(False)
             self.say("✓ نسخه‌ی %s برای همه منتشر شد." % what)
             QMessageBox.information(self, "انجام شد", "نسخه‌ی %s برای همه‌ی کاربران منتشر شد." % what)
+            self.refresh_state()
+
+        self.log.clear()
+        self.set_busy(True)
+        run_in_thread(self, job, done, self.fail, self.say, self.on_progress)
+
+    def choose_protocols(self):
+        """Which protocols the apps get (all Linux servers); turned on one at a
+        time to find the one that gets the servers noticed."""
+        ws = self.workspace()
+        try:
+            ws.check()
+            cfg = ws.load_config()
+        except (pb.ReleaseError, OSError, ValueError) as e:
+            return self.fail(str(e))
+        off = set(pv.protocols_off(cfg))
+        d = QDialog(self)
+        d.setWindowTitle("پروتکل‌های فعال برای کاربران")
+        lay = QVBoxLayout(d)
+        note = QLabel("فقط پروتکل‌های تیک‌خورده به اپ‌ها داده می‌شود (روی همه‌ی سرورهای لینوکس).\n"
+                      "هیچ‌کدام: همه روی SSTP. سرورها دست نمی‌خورند و اپ‌ها لازم نیست آپدیت شوند.\n"
+                      "Hysteria2 و Shadowsocks روی سرورهایی که از قبل منتشر نشده‌اند، بعد از یک بار\n"
+                      "«تنظیمات تازه‌ی Xray» اضافه می‌شوند.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        boxes = {}
+        for t, label in pv.PROTOCOL_KINDS:
+            b = QCheckBox(label)
+            b.setChecked(t not in off)
+            boxes[t] = b
+            lay.addWidget(b)
+        row = QHBoxLayout()
+        ok = QPushButton("ذخیره و انتشار")
+        ok.setObjectName("Primary")
+        cancel = QPushButton("انصراف")
+        ok.clicked.connect(d.accept)
+        cancel.clicked.connect(d.reject)
+        row.addWidget(ok)
+        row.addWidget(cancel)
+        lay.addLayout(row)
+        if not d.exec():
+            return
+        new_off = [t for t, b in boxes.items() if not b.isChecked()]
+        on = [label for t, label in pv.PROTOCOL_KINDS if boxes[t].isChecked()]
+        send_router = self.chk_router.isChecked()
+        github = public = None
+        if self.chk_github.isChecked():
+            github = pb.GitHubClient(self.settings.token, self.settings.repo)
+            if self.settings.public_repo:
+                public = pb.GitHubClient(self.settings.token, self.settings.public_repo)
+        if not send_router and github is None:
+            return self.fail("حداقل یکی از «ارسال به روتر» یا «به‌روزرسانی GitHub» را انتخاب کنید.")
+
+        def job(log, progress):
+            log("پروتکل‌های فعال: %s" % ("، ".join(on) or "هیچ‌کدام (همه روی SSTP)"))
+            return pb.release_config_only(ws, send_router=send_router, github=github, public_github=public,
+                                          log=log, progress=progress, protocols_off=new_off)
+
+        def done(cfg):
+            self.set_busy(False)
+            self.say("✓ پروتکل‌های فعال: %s — تنظیمات نسخه‌ی %s منتشر شد."
+                     % ("، ".join(on) or "هیچ‌کدام", fa(cfg["version"])))
             self.refresh_state()
 
         self.log.clear()

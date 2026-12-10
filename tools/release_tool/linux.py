@@ -1657,7 +1657,7 @@ WantedBy=multi-user.target
 # pick out by statistics, after which the whole address is slowed: not
 # offered to the apps for now (they stay on the server, so turning this back
 # on needs only «تنظیمات تازه‌ی Xray»).
-PUBLISH_WEAK = False
+PUBLISH_WEAK = True   # every protocol goes into the config; which the apps get: provision.protocols_off
 WEAK_TYPES = ("hysteria2", "shadowsocks-2022")
 
 

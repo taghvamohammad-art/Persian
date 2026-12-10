@@ -840,6 +840,7 @@ class PublishPage:
             card("کارهای دیگر",
                  button_row(app.button("فقط تنظیمات سرور", self.publish_config_only, icon=ft.Icons.SETTINGS_SUGGEST),
                             app.button("نسخه‌ی ویندوز", self.publish_windows, icon=ft.Icons.DESKTOP_WINDOWS)),
+                 button_row(app.button("پروتکل‌های فعال برای کاربران", self.choose_protocols, icon=ft.Icons.TUNE)),
                  button_row(app.button("اجباری کردن نسخه‌های فعلی", self.require_current, icon=ft.Icons.WARNING_AMBER_ROUNDED,
                                        danger=True)),
                  icon=ft.Icons.MORE_HORIZ)], spacing=12)
@@ -1094,6 +1095,43 @@ class PublishPage:
         cfg = await self.app.run(self.panel, job)
         self.reload()
         await self.app.info("انجام شد", "آپدیت اجباری شد (تنظیمات %s)." % fa(cfg["version"]))
+
+    async def choose_protocols(self):
+        """Which protocols the apps get (all servers); to find the one that
+        gets the servers noticed, turned on one at a time."""
+        ws = self.app.workspace()
+        try:
+            ws.check()
+            cfg = ws.load_config()
+        except (pb.ReleaseError, OSError, ValueError) as e:
+            return await self.app.info("خطا", str(e))
+        off = set(pv.protocols_off(cfg))
+        res = await self.app.form(
+            "پروتکل‌های فعال برای کاربران",
+            [(t, label, t not in off, "check") for t, label in pv.PROTOCOL_KINDS],
+            note="فقط پروتکل‌های تیک‌خورده به اپ‌ها داده می‌شود (روی همه‌ی سرورهای لینوکس). "
+                 "هیچ‌کدام: همه روی SSTP. سرورها دست نمی‌خورند و اپ‌ها لازم نیست آپدیت شوند.\n"
+                 "Hysteria2 و Shadowsocks روی سرورهایی که از قبل منتشر نشده‌اند، بعد از یک بار "
+                 "«تنظیمات تازه‌ی Xray» اضافه می‌شوند.",
+            ok="ذخیره و انتشار")
+        if res is None:
+            return
+        new_off = [t for t, _ in pv.PROTOCOL_KINDS if not res.get(t)]
+        on = [label for t, label in pv.PROTOCOL_KINDS if res.get(t)]
+        send_router = self.chk_router.value
+        github, public = self.app.github_clients(self.chk_github.value)
+        if not send_router and github is None:
+            return await self.app.info("خطا", "حداقل یکی از «ارسال به روتر» یا «به‌روزرسانی GitHub» را انتخاب کنید.")
+
+        def job(log, progress):
+            self._sync(ws, log, progress)
+            log("پروتکل‌های فعال: %s" % ("، ".join(on) or "هیچ‌کدام (همه روی SSTP)"))
+            return pb.release_config_only(ws, send_router=send_router, github=github, public_github=public,
+                                          log=log, progress=progress, protocols_off=new_off)
+        cfg = await self.app.run(self.panel, job)
+        self.reload()
+        await self.app.info("انجام شد", "پروتکل‌های فعال: %s\nتنظیمات نسخه‌ی %s منتشر شد؛ گوشی‌ها با باز کردن "
+                                        "برنامه آن را می‌گیرند." % ("، ".join(on) or "هیچ‌کدام", fa(cfg["version"])))
 
     async def publish_config_only(self):
         ws = self.app.workspace()
@@ -1607,7 +1645,9 @@ class ServicesPage:
             import json
             import shutil
             new_cfg = ws.load_config()
+            # full entries (with the protocols turned off for the apps too)
             entries = {e.get("host"): e for e in new_cfg.get("linux_servers", [])}
+            entries.update({e.get("host"): e for e in new_cfg.get("linux_servers_all", []) if e.get("host") in entries})
             done = {}
             for r in servers:
                 log("— %s" % r["host"])

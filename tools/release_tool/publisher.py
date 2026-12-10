@@ -313,6 +313,8 @@ def sign(ws, cfg, min_version=0):
     # min_version: the router already has a newer number (an earlier
     # release reached it but was not saved here, e.g. the disk was full)
     cfg["version"] = max(int(cfg.get("version", 0)) + 1, int(min_version or 0))
+    import provision
+    cfg = provision.apply_protocol_choice(cfg)
     cfg = sc.normalise(cfg)
     errors = sc.check_config(cfg)
     if errors:
@@ -449,10 +451,13 @@ def local_files(ws, cfg, new=None):
 
 
 def prepare_config_only(ws, public_repo=None, with_patches=True, win=None, win_notes="", win_testers=None,
-                        min_version=0, require_app=False, win_required=False):
+                        min_version=0, require_app=False, win_required=False, protocols_off=None):
     """New signed config with the same app version: for a server change, or a
-    new Windows build (win; a test build for win_testers when given)."""
+    new Windows build (win; a test build for win_testers when given), or the
+    protocols turned on and off (protocols_off)."""
     cfg = ws.load_config()
+    if protocols_off is not None:
+        cfg["protocols_off"] = sorted(protocols_off)
     if public_repo:
         urls = cfg.setdefault("config_urls", [])
         for u in mirror_urls(public_repo):
@@ -1043,7 +1048,7 @@ def release(ws, build, version_code, version_name, notes,
 
 def release_config_only(ws, send_router=True, github=None, public_github=None,
                         log=print, progress=None, win=None, win_notes="", win_testers=None,
-                        require_app=False, win_required=False):
+                        require_app=False, win_required=False, protocols_off=None):
     """Publish changed server settings (config.json) without a new app version,
     or with a new Windows build (win).
 
@@ -1064,7 +1069,8 @@ def release_config_only(ws, send_router=True, github=None, public_github=None,
     log("امضای تنظیمات سرور…")
     pub = public_github.repo if public_github else None
     cfg, envelope = prepare_config_only(ws, pub, win=win, win_notes=win_notes, win_testers=win_testers,
-                                        require_app=require_app, win_required=win_required)
+                                        require_app=require_app, win_required=win_required,
+                                        protocols_off=protocols_off)
     log("✓ امضا شد (نسخه‌ی تنظیمات %d)" % cfg["version"])
 
     if send_router:
