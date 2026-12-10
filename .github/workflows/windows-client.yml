@@ -34,7 +34,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pvwin
-          retention-days: 7
+          retention-days: 1
           path: |
             pvwin.exe
             wintun.dll
@@ -99,7 +99,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots-client
-          retention-days: 3
+          retention-days: 1
           path: shots
           if-no-files-found: warn
       - name: Build exe
@@ -126,3 +126,19 @@ jobs:
             dist/pvwin.exe
             dist/version.txt
           if-no-files-found: error
+
+  # only this build's copy stays (storage quota)
+  prune:
+    needs: app
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: .github/scripts/prune-artifacts.sh PersianVPN-Windows
+        env:
+          GH_TOKEN: ${{ github.token }}

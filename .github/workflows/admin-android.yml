@@ -144,3 +144,19 @@ jobs:
           retention-days: 30
           path: tools/admin_android/build/apk/*.apk
           if-no-files-found: error
+
+  # only this build's copy stays (storage quota)
+  prune:
+    needs: apk
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: .github/scripts/prune-artifacts.sh Persian-Admin
+        env:
+          GH_TOKEN: ${{ github.token }}

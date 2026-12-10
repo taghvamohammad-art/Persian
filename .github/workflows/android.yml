@@ -109,8 +109,24 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: persian-vpn-tester-${{ github.run_number }}
-          retention-days: 7
+          retention-days: 1
           path: |
             tester/build/outputs/apk/release/*.apk
             tester/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
+
+  # only this build's copy stays (storage quota)
+  prune:
+    needs: apk
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: .github/scripts/prune-artifacts.sh persian-vpn persian-vpn-apk
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -44,7 +44,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pvcore-aar
-          retention-days: 7
+          retention-days: 1
           path: |
             mobile/pvcore.aar
             mobile/go.mod

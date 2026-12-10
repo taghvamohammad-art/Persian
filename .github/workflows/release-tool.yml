@@ -185,7 +185,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: screenshots-tool
-          retention-days: 3
+          retention-days: 1
           path: shots
           if-no-files-found: warn
 
@@ -233,3 +233,19 @@ jobs:
           retention-days: 30
           path: dist/PersianVPN-Release.exe
           if-no-files-found: error
+
+  # only this build's copy stays (storage quota)
+  prune:
+    needs: exe
+    if: success()
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - run: .github/scripts/prune-artifacts.sh PersianVPN-Release
+        env:
+          GH_TOKEN: ${{ github.token }}
