@@ -82,3 +82,17 @@ def test_format_diag():
     awg = pc.format_diag({"engine": {"running": "amneziawg", "awg": {"handshake_age_s": 20, "rx_bytes": 2048,
                                                                           "tx_bytes": 10, "port": 5000}}})
     assert "handshake 20s" in awg and "2.0 KB" in awg and "(اول وصل شوید)" in awg
+
+
+def test_hotspot_text():
+    b, d = pc.hotspot_text({}, True)
+    assert "خاموش" in b and d == ""
+    b, d = pc.hotspot_text({"on": True, "ssid": "LAPTOP-1", "pass": "abc12345", "shared": "Persian VPN WG",
+                            "hotspot": True}, True)
+    assert "روشن" in b and "LAPTOP-1" in d and "abc12345" in d and "✓" in d
+    _, d = pc.hotspot_text({"on": True, "hotspot": True, "shared": ""}, False)
+    assert "تا VPN وصل نشود" in d
+    _, d = pc.hotspot_text({"on": True, "error": "hotspot: no Wi-Fi that can make a hotspot", "hotspot": False}, True)
+    assert "Mobile hotspot" in d
+    txt = pc.format_diag({"hotspot": {"on": True, "shared": "Persian VPN", "error": ""}})
+    assert "هات‌اسپات: روشن · اشتراک از Persian VPN" in txt

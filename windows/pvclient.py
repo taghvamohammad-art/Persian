@@ -603,6 +603,30 @@ def _size(n):
         n /= 1024
 
 
+def hotspot_text(h, connected):
+    """The hotspot button's text and the line under it, from the service's status."""
+    on = bool(h.get("on"))
+    button = "📶 اشتراک VPN با هات‌اسپات: " + ("روشن" if on else "خاموش")
+    if not on:
+        return button, ""
+    lines = []
+    if h.get("ssid"):
+        lines.append("نام وای‌فای: %s    رمز: %s" % (h["ssid"], h.get("pass", "")))
+    if not connected:
+        lines.append("تا VPN وصل نشود، دستگاه‌های هات‌اسپات اینترنت ندارند.")
+    elif h.get("shared"):
+        lines.append("✓ اینترنت دستگاه‌های هات‌اسپات از VPN است.")
+    elif not h.get("error"):
+        lines.append("در حال روشن کردن…")
+    err = h.get("error") or ""
+    if "hotspot" in err and ("no Wi-Fi" in err or not h.get("hotspot")):
+        lines.append("⚠ هات‌اسپات ویندوز روشن نشد؛ از تنظیمات ویندوز (Mobile hotspot) خودتان روشنش کنید، "
+                     "اشتراک VPN خودکار رویش گذاشته می‌شود.")
+    elif err and connected:
+        lines.append("⚠ " + err[:160])
+    return button, "\n".join(lines)
+
+
 def format_diag(d, user=""):
     """The test report (text, the same sections as the Android app's)."""
     import platform
@@ -611,6 +635,10 @@ def format_diag(d, user=""):
            "VPN: %s · %s" % (d.get("state", "?"), "، ".join(d.get("protocols") or []) or "-")]
     if d.get("error"):
         out.append("آخرین خطا: %s" % d["error"])
+    h = d.get("hotspot") or {}
+    if h.get("on"):
+        out.append("هات‌اسپات: روشن · اشتراک از %s%s" % (h.get("shared") or "-",
+                                                     " · ✗ %s" % h["error"] if h.get("error") else ""))
     out += ["", "② داخل تانل (همان راهی که برنامه‌ها می‌روند)"]
     e = d.get("engine") or {}
     out.append("  engine: %s" % (e.get("running") or "-"))
@@ -934,6 +962,10 @@ class Window(QWidget):
 
     def background_start(self):
         """Newer signed config, then a newer Windows build if it names one."""
+        # the hotspot switch starts off: one left on by an earlier run of the app is turned off
+        r = self.safe_service("status")
+        if r and (r.get("hotspot") or {}).get("on"):
+            self.safe_service("hotspot", timeout=10, on=False)
         self.config.refresh()
         upd = update_for(self.config.cfg, self.state.get("user", ""))
         if int(upd.get("version_code", 0)) > BUILD and getattr(sys, "frozen", False):
@@ -1022,6 +1054,19 @@ class Window(QWidget):
         self.b_shield.clicked.connect(self.edit_shield)
         lay.addWidget(self.b_shield)
         self.show_shield()
+        self.b_hotspot = QPushButton("")
+        self.b_hotspot.setCheckable(True)
+        self.b_hotspot.setToolTip("فقط وقتی خودتان روشنش کنید: هات‌اسپات ویندوز روشن می‌شود و اینترنتش از VPN می‌آید.\n"
+                                  "با بستن برنامه خاموش می‌شود.")
+        self.b_hotspot.clicked.connect(self.toggle_hotspot)
+        lay.addWidget(self.b_hotspot)
+        self.l_hotspot = QLabel("")
+        self.l_hotspot.setObjectName("Hint")
+        self.l_hotspot.setWordWrap(True)
+        self.l_hotspot.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.l_hotspot)
+        self.hotspot = {}
+        self.show_hotspot({})
         self.auto = QCheckBox("بعد از باز شدن برنامه خودکار وصل شود")
         self.auto.setChecked(bool(self.state.get("auto")))
         self.auto.toggled.connect(lambda v: self.set_state(auto=v))
@@ -1077,6 +1122,9 @@ class Window(QWidget):
             self.set_look("off", msg[1])
         elif kind == "update":
             self.offer_update(msg[1])
+        elif kind == "hotspot_failed":
+            self.show_hotspot(self.hotspot)
+            QMessageBox.warning(self, APP_NAME, msg[1])
         elif kind == "update_ready":
             if msg[1] and replace_self(msg[1]):
                 QApplication.quit()       # the new version starts and updates the service
@@ -1204,6 +1252,32 @@ class Window(QWidget):
         except OSError:
             pass
 
+    # hotspot sharing (only while switched on here; the service does the work)
+    def show_hotspot(self, h):
+        self.hotspot = h
+        button, detail = hotspot_text(h, self.connected)
+        self.b_hotspot.setText(button)
+        self.b_hotspot.setChecked(bool(h.get("on")))
+        self.l_hotspot.setText(detail)
+        self.l_hotspot.setVisible(bool(detail))
+
+    def toggle_hotspot(self):
+        on = not self.hotspot.get("on")
+        self.show_hotspot({"on": on})
+        raw = self.config.raw
+
+        def job():
+            problem = ensure_service(raw) if on else None
+            if problem is None:
+                try:
+                    r = service("hotspot", timeout=10, on=on)
+                    problem = None if r.get("ok") else r.get("error", "خطا")
+                except OSError as e:
+                    problem = "سرویس VPN جواب نداد: %s" % e
+            if problem:
+                self.status_ready.emit(("hotspot_failed", problem))
+        threading.Thread(target=job, daemon=True).start()
+
     def logout(self):
         self.disconnect_vpn()
         self.state.pop("pass", None)
@@ -1251,9 +1325,9 @@ class Window(QWidget):
         threading.Thread(target=lambda: self.safe_service("disconnect"), daemon=True).start()
 
     @staticmethod
-    def safe_service(cmd):
+    def safe_service(cmd, **kw):
         try:
-            return service(cmd)
+            return service(cmd, **kw)
         except OSError:
             return None
 
@@ -1281,6 +1355,7 @@ class Window(QWidget):
         elif st == "off" and self.wanted and self.l_state.text() != "در حال آماده‌سازی…":
             self.wanted = self.connected = False
             self.set_look("off", "قطع")
+        self.show_hotspot(r.get("hotspot") or {})
 
     def offer_update(self, upd, required=False):
         beta = "🧪 نسخه‌ی آزمایشی (فقط برای تست)\n" if upd.get("testers") else ""
@@ -1313,6 +1388,8 @@ class Window(QWidget):
             self.quit()
 
     def quit(self):
+        if self.hotspot.get("on"):
+            self.safe_service("hotspot", timeout=10, on=False)
         if self.wanted:
             self.safe_service("disconnect")
         QApplication.quit()

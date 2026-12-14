@@ -43,4 +43,22 @@ assert "2000::/3" not in out, out                     # not connected: everythin
 r = ask({"cmd": "shield", "programs": []})
 assert r["ok"] and r["shield"] == [], r
 assert "notepad.exe" not in rules().lower()
+
+# hotspot sharing: the script runs (as the service user) and answers; the CI
+# machine has no Wi-Fi, so the hotspot itself cannot start
+import time
+
+r = ask({"cmd": "hotspot", "on": True})
+assert r["ok"] and r["hotspot"]["on"], r
+h = {}
+for _ in range(60):
+    h = ask({"cmd": "status"})["hotspot"]
+    if len(h) > 1:
+        break
+    time.sleep(1)
+print("hotspot:", h)
+assert "hotspot" in h and "shared" in h, h          # the script's own answer, not a crash
+assert h["shared"] == "" and "hotspot" in h.get("error", ""), h
+r = ask({"cmd": "hotspot", "on": False})
+assert r["ok"] and r["hotspot"] == {"on": False}, r
 print("service smoke ok")

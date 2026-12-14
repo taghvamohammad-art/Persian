@@ -23,6 +23,7 @@ type session struct {
 	state     string // off, probing, connected, retry
 	protocols []string
 	lastError string
+	adapter   string // the VPN adapter of the connection now up (hotspot sharing)
 	stop      chan struct{}
 	done      chan struct{}
 	// for the test screen
@@ -69,8 +70,13 @@ type choice struct {
 func (s *session) set(state string, protocols []string, err string) {
 	s.mu.Lock()
 	s.state, s.protocols, s.lastError = state, protocols, err
+	adapter := ""
+	if state == "connected" {
+		adapter = s.adapter
+	}
 	s.mu.Unlock()
 	guard.state(state == "connected")
+	hot.vpn(adapter)
 }
 
 func (s *session) status() (string, []string, string) {
@@ -469,6 +475,16 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 			continue
 		}
 		backoff = 5 * time.Second
+		s.mu.Lock()
+		switch {
+		case sstp:
+			s.adapter = pvcore.WinSstpName // the engine's own client and Windows' are both named so
+		case kind == "amneziawg":
+			s.adapter = pvcore.WinAwgName
+		default:
+			s.adapter = pvcore.WinTunName
+		}
+		s.mu.Unlock()
 		s.set("connected", names, "")
 		if sstp && triedReturn && returnGap < time.Hour {
 			returnGap *= 2

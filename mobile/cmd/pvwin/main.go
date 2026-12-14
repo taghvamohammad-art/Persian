@@ -16,6 +16,7 @@
 //	{"cmd":"disconnect"}
 //	{"cmd":"shield","programs":["C:\\...\\telegram.exe"]}   only through the VPN (shield.go)
 //	{"cmd":"upgrade","envelope":"<signed app config>","path":"C:\\...\\pvwin.exe"}
+//	{"cmd":"hotspot","on":true}   share the VPN to Windows' Mobile hotspot (hotspot.go)
 //	{"cmd":"diag"}   the test screen: the tunnel tested from inside, every protocol, the session log
 //
 // Any local program can reach that port, so the service only ever uses
@@ -60,6 +61,7 @@ type request struct {
 	Bypass   []string `json:"bypass"`
 	Path     string   `json:"path"`
 	Programs []string `json:"programs"`
+	On       bool     `json:"on"`
 }
 
 func exeDir() string {
@@ -95,12 +97,15 @@ func handle(req request) map[string]any {
 		if err := guard.set(req.Programs); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
+	case "hotspot":
+		hot.set(req.On)
 	case "upgrade":
 		if err := upgrade(req); err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
 		go func() { // answer first, then let the service manager start the new engine
 			time.Sleep(500 * time.Millisecond)
+			hotspotOff()
 			tunnel.Disconnect()
 			os.Exit(3)
 		}()
@@ -111,7 +116,7 @@ func handle(req request) map[string]any {
 	state, protocols, lastErr := tunnel.status()
 	v, _ := strconv.Atoi(version)
 	return map[string]any{"ok": true, "state": state, "protocols": protocols, "error": lastErr, "version": v,
-		"shield": guard.list()}
+		"shield": guard.list(), "hotspot": hot.status()}
 }
 
 // diag: what the app's test screen shows. The engine's own test through
@@ -136,6 +141,7 @@ func diag() map[string]any {
 		probes = append(probes, map[string]any{"name": meta.Name, "result": r})
 	}
 	out["probes"] = probes
+	out["hotspot"] = hot.status()
 	out["log"] = eventLog()
 	v, _ := strconv.Atoi(version)
 	out["version"] = v
@@ -186,6 +192,7 @@ func serve() error {
 	// the shield is closed from the start: the tunnel is not up yet
 	guard.load()
 	guard.apply()
+	go hot.loop()
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		return err
@@ -234,6 +241,7 @@ func (handler) Execute(_ []string, r <-chan svc.ChangeRequest, st chan<- svc.Sta
 			st <- c.CurrentStatus
 		case svc.Stop, svc.Shutdown:
 			st <- svc.Status{State: svc.StopPending}
+			hotspotOff()
 			tunnel.Disconnect()
 			return false, 0
 		}
