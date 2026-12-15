@@ -367,19 +367,22 @@ def stealth_test(params, connect_linux, ip, probe_json):
         if not isinstance(res.get(kind), int) or res[kind] < 0:
             problems.append("stealth: %s does not connect: %s" % (kind, res.get("errors", {}).get(kind)))
     # the app's connect probe does not wait for a blocked protocol: one that
-    # never answers (Hysteria2 on a closed port) next to Reality
-    with open(path, "w") as f:
-        json.dump(dict(e, host="127.0.0.1", protocols=e["protocols"] + [
-            {"type": "hysteria2", "port": 9, "pin_sha256": "00" * 32}]), f)
-    t = time.time()
-    out = sh("/tmp/pvprobe -quick -entry %s -user %s -pass %s -timeout 10000" % (path, USER, PASS), check=False)
-    took = time.time() - t
-    print(out, "took %.1fs" % took)
+    # never answers (Hysteria2 on a closed port) next to Reality costs about
+    # nothing next to the same probe without it (the 10 s timeout is not waited)
+    def quick(protocols):
+        with open(path, "w") as f:
+            json.dump(dict(e, host="127.0.0.1", protocols=protocols), f)
+        t = time.time()
+        out = sh("/tmp/pvprobe -quick -entry %s -user %s -pass %s -timeout 10000" % (path, USER, PASS), check=False)
+        return out, time.time() - t
+    _, plain = quick(e["protocols"])
+    out, took = quick(e["protocols"] + [{"type": "hysteria2", "port": 9, "pin_sha256": "00" * 32}])
+    print(out, "took %.1fs (without the blocked one %.1fs)" % (took, plain))
     res = probe_json(out)
     if not isinstance(res.get("vless-reality-vision"), int) or res["vless-reality-vision"] < 0:
         problems.append("quick probe: Reality not found: %s" % out[-300:])
-    if took > 4:
-        problems.append("quick probe waited for the blocked protocol: %.1fs" % took)
+    if took - plain > 3:
+        problems.append("quick probe waited for the blocked protocol: %.1fs vs %.1fs" % (took, plain))
     return problems
 
 
