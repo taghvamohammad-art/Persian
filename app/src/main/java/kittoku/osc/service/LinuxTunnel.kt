@@ -101,10 +101,15 @@ internal class LinuxTunnel(
         }
         // after a breakdown every protocol is tried, so the fallbacks are there too
         val full = exclude != null
-        if (tryChoices(probeAll(full), exclude)) return@withContext true
+        val t0 = System.currentTimeMillis()
+        fun took(ok: Boolean): Boolean {
+            if (ok) service.logWriter?.report("connected in ${System.currentTimeMillis() - t0} ms")
+            return ok
+        }
+        if (tryChoices(probeAll(full), exclude)) return@withContext took(true)
         // the quick probe found nothing usable here (e.g. only AmneziaWG while
         // the protocol choice is Xray): every protocol of every server
-        !full && !closed && isActive && tryChoices(probeAll(full = true), exclude)
+        took(!full && !closed && isActive && tryChoices(probeAll(full = true), exclude))
     }
 
     private suspend fun tryChoices(probes: List<Choice>, exclude: String?): Boolean {

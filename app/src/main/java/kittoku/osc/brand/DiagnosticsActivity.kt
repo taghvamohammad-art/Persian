@@ -208,7 +208,7 @@ class DiagnosticsActivity : AppCompatActivity() {
             val name = runCatching { JSONObject(s).optString("name") }.getOrDefault("?")
             line("  $name:")
             val r = withContext(Dispatchers.IO) {
-                runCatching { JSONObject(Pvcore.probe(s, user, BrandSession.password(prefs), 8_000L)) }
+                runCatching { JSONObject(Pvcore.probeEvery(s, user, BrandSession.password(prefs), 8_000L)) }
             }
             r.onFailure { line("    ✗ ${it.message}") }.onSuccess { j ->
                 val errors = j.optJSONObject("errors")

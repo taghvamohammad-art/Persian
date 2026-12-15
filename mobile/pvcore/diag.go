@@ -112,13 +112,32 @@ func diagSteps(port int, timeout time.Duration) []diagStep {
 		return strings.Join(ips, ","), err
 	})
 	run("download", func() (string, error) {
-		start := time.Now()
-		body, err := get(DiagSpeedURL, 4<<20)
-		secs := time.Since(start).Seconds()
-		if len(body) == 0 {
+		// the first part and the rest apart: a narrowed address lets the
+		// start of a transfer through and then crawls (or stops)
+		resp, err := client.Get(DiagSpeedURL)
+		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%d KB, %.1f Mbit/s", len(body)/1024, float64(len(body))*8/1e6/secs), err
+		defer resp.Body.Close()
+		start := time.Now()
+		first, total := diagSplit(resp.Body, 4<<20)
+		secs := time.Since(start).Seconds()
+		if total.bytes == 0 {
+			return "", fmt.Errorf("no data")
+		}
+		info := fmt.Sprintf("%d KB, %.1f Mbit/s", total.bytes/1024, float64(total.bytes)*8/1e6/secs)
+		if rest := total.bytes - first.bytes; rest > 0 && first.secs > 0 && secs > first.secs {
+			a := float64(first.bytes) * 8 / 1e6 / first.secs
+			b := float64(rest) * 8 / 1e6 / (secs - first.secs)
+			info += fmt.Sprintf(" (first %d KB %.1f, then %.1f Mbit/s)", first.bytes/1024, a, b)
+			if b < a/5 {
+				info += " ⚠ slows down after the start: the address is likely narrowed"
+			}
+		}
+		if total.err != nil && total.err != io.EOF {
+			return info, total.err
+		}
+		return info, nil
 	})
 	return steps
 }
@@ -284,4 +303,30 @@ func dnsAnswers(msg, id []byte) ([]string, error) {
 		return nil, errors.New("no A record")
 	}
 	return ips, nil
+}
+
+type diagPart struct {
+	bytes int
+	secs  float64
+	err   error
+}
+
+// diagSplit reads up to limit bytes and notes when the first 128 KB had
+// arrived (counted from when reading began).
+func diagSplit(r io.Reader, limit int) (first, total diagPart) {
+	const firstPart = 128 << 10
+	start := time.Now()
+	buf := make([]byte, 32<<10)
+	for total.bytes < limit {
+		n, err := r.Read(buf)
+		total.bytes += n
+		if first.secs == 0 && total.bytes >= firstPart {
+			first = diagPart{bytes: total.bytes, secs: time.Since(start).Seconds()}
+		}
+		if err != nil {
+			total.err = err
+			break
+		}
+	}
+	return first, total
 }

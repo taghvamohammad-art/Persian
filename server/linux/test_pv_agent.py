@@ -405,3 +405,62 @@ class StaticPeerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+SS_SAMPLE = """0      0      203.0.113.5:443     5.200.1.10:51234
+	 cubic wscale:8,7 rto:320 rtt:110.5/20.1 mss:1388 cwnd:10 bytes_sent:900000 bytes_acked:850000 segs_out:700 data_segs_out:650 send 1.0Mbps delivery_rate 4.2Mbps retrans:0/13 rcv_space:14600
+0      0      [::ffff:203.0.113.5]:443     [::ffff:5.200.1.11]:40000
+	 cubic rtt:95/10 bytes_acked:300000 data_segs_out:250 delivery_rate 812Kbps app_limited retrans:0/2
+0      0      203.0.113.5:443     8.8.8.8:1234
+	 cubic rtt:5/1 bytes_acked:9000000 data_segs_out:7000 delivery_rate 90Mbps
+"""
+
+
+class SpeedTests(unittest.TestCase):
+    def isps(self):
+        m = pa.IspMap(path=tempfile.mktemp(), fetch=lambda asn: ["5.200.0.0/16"] if asn == 197207 else [])
+        m.refresh(1000)
+        return m
+
+    def test_parse_ss(self):
+        c = pa.parse_ss(SS_SAMPLE)
+        self.assertEqual([x["ip"] for x in c], ["5.200.1.10", "5.200.1.11", "8.8.8.8"])
+        self.assertAlmostEqual(c[0]["rate"], 4200)
+        self.assertEqual(c[0]["retrans"], 13)
+        self.assertEqual(c[0]["acked"], 850000)
+        self.assertAlmostEqual(c[0]["rtt"], 110.5)
+        self.assertTrue(c[1].get("app_limited"))
+        self.assertAlmostEqual(c[1]["rate"], 812)
+
+    def test_isp_map(self):
+        m = self.isps()
+        self.assertEqual(m.isp("5.200.9.9"), "همراه اول")
+        self.assertIsNone(m.isp("8.8.8.8"))
+
+    def test_slow_operator_and_back(self):
+        rate = {"v": "4.2Mbps"}
+        text = lambda: SS_SAMPLE.replace("4.2Mbps", rate["v"])   # noqa: E731
+        state = {}
+        w = pa.SpeedWatch(isps=self.isps(), run=text, state=state)
+        t = 1_000_000.0
+        # a day of normal speed (a few samples each hour)
+        for h in range(5):
+            for k in range(4):
+                out = w.round(t + h * 3600 + k * 60, background=False)
+        mci = out["همراه اول"]
+        self.assertEqual(mci["conns"], 2)
+        self.assertIsNone(mci["slow_since"])
+        self.assertEqual(mci["base_kbps"], 4200)
+        # throttled: everyone of the operator at 300 kbps for ten minutes
+        rate["v"] = "300Kbps"
+        t2 = t + 6 * 3600
+        for k in range(12):
+            out = w.round(t2 + k * 60, background=False)
+        self.assertIsNotNone(out["همراه اول"]["slow_since"])
+        self.assertLess(out["همراه اول"]["kbps"], 1050)
+        # normal again
+        rate["v"] = "4Mbps"
+        for k in range(12, 30):
+            out = w.round(t2 + k * 60, background=False)
+        self.assertIsNone(out["همراه اول"]["slow_since"])
+        self.assertNotIn("8.8.8.8", json.dumps(out))        # not an Iranian operator: not counted

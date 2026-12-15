@@ -686,9 +686,25 @@ func inetChecksum(b []byte) uint16 {
 	return ^uint16(sum)
 }
 
+// ProbeGrace: once one protocol works, how long the others still get. A
+// blocked protocol only ends at the timeout (seconds); waiting for it made
+// every connect that slow.
+var ProbeGrace = 600 * time.Millisecond
+
 // Probe tries every protocol of a server at once and returns JSON
-// {"<type>": milliseconds or -1, ...}; "errors" holds the reasons.
+// {"<type>": milliseconds or -1, ...}; "errors" holds the reasons. It
+// returns ProbeGrace after the first protocol that works; the ones still
+// running then count as -1 ("not waited").
 func Probe(serverJSON, user, pass string, timeoutMs int) string {
+	return probe(serverJSON, user, pass, timeoutMs, ProbeGrace)
+}
+
+// ProbeEvery waits for every protocol (diagnostics: the state of each one).
+func ProbeEvery(serverJSON, user, pass string, timeoutMs int) string {
+	return probe(serverJSON, user, pass, timeoutMs, 0)
+}
+
+func probe(serverJSON, user, pass string, timeoutMs int, graceFor time.Duration) string {
 	s, err := parseServer(serverJSON)
 	out := map[string]any{}
 	errs := map[string]string{}
@@ -699,24 +715,26 @@ func Probe(serverJSON, user, pass string, timeoutMs int) string {
 		return string(b)
 	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
-	var wg sync.WaitGroup
 	var lock sync.Mutex
 	anyOK := false
 	tunnel := make(chan struct{})
 	hasTunnel := false
+	finished := make(chan bool, len(s.Protocols)) // one per fast protocol: whether it works
+	fast := 0
 	for _, p := range s.Protocols {
 		kind := p.Type
 		slow := kind == "vless-dns" // the DNS tunnel is the last resort and slow to answer
 		if slow {
 			hasTunnel = true
 		} else {
-			wg.Add(1)
+			fast++
 		}
 		go func() {
+			ok := false
 			if slow {
 				defer close(tunnel)
 			} else {
-				defer wg.Done()
+				defer func() { finished <- ok }()
 			}
 			var ms int
 			var err error
@@ -735,11 +753,32 @@ func Probe(serverJSON, user, pass string, timeoutMs int) string {
 			}
 			if ms >= 0 {
 				anyOK = true
+				ok = true
 			}
 			lock.Unlock()
 		}()
 	}
-	wg.Wait()
+	var grace <-chan time.Time
+	for left := fast; left > 0; {
+		select {
+		case works := <-finished:
+			left--
+			if works && grace == nil && graceFor > 0 {
+				grace = time.After(graceFor)
+			}
+			continue
+		case <-grace:
+		}
+		break
+	}
+	lock.Lock()
+	for _, p := range s.Protocols {
+		if _, done := out[p.Type]; !done && p.Type != "vless-dns" {
+			out[p.Type] = -1
+			errs[p.Type] = "not waited (another protocol works)"
+		}
+	}
+	lock.Unlock()
 	if hasTunnel {
 		lock.Lock()
 		ok := anyOK

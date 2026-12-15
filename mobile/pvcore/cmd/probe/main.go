@@ -15,13 +15,17 @@ func main() {
 	pass := flag.String("pass", "", "password")
 	timeout := flag.Int("timeout", 8000, "milliseconds")
 	pool := flag.Bool("pool", false, "also run all Xray protocols together, as the connected app does")
+	quick := flag.Bool("quick", false, "return soon after the first protocol that works, as the app's connect does")
 	flag.Parse()
 	b, err := os.ReadFile(*entry)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	res := pvcore.Probe(string(b), *user, *pass, *timeout)
+	res := pvcore.ProbeEvery(string(b), *user, *pass, *timeout)
+	if *quick {
+		res = pvcore.Probe(string(b), *user, *pass, *timeout)
+	}
 	fmt.Println(res)
 	fmt.Println("best:", pvcore.Best(res))
 	if *pool {

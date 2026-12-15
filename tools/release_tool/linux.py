@@ -215,12 +215,19 @@ XHTTP_SOCKET = "@pv-xhttp"
 XHTTP_ON_443 = True   # for Linux servers set up or refreshed from now on
 
 
+def stealth(p):
+    """Low-footprint server: only Reality (Vision) and XHTTP on TCP 443.
+    Nothing else listens for users (no UDP, no AmneziaWG, Hysteria2,
+    Shadowsocks, CDN or DNS tunnel): one ordinary-looking HTTPS site."""
+    return bool(p.get("stealth"))
+
+
 def xhttp_shared(p):
     return bool(p.get("xhttp_shared")) and p.get("vision_port") == 443
 
 
 def xhttp_public_port(p):
-    return p["vision_port"] if xhttp_shared(p) else p["xhttp_port"]
+    return p["vision_port"] if xhttp_shared(p) or stealth(p) else p["xhttp_port"]
 
 
 def xray_template(p):
@@ -235,7 +242,7 @@ def xray_template(p):
             names.append(n)
     reality = {"show": False, "target": reality_target(p), "serverNames": names,
                "privateKey": p["reality_private"], "shortIds": [p["short_id"]]}
-    shared = xhttp_shared(p)
+    shared = xhttp_shared(p) or stealth(p)
     vision_settings = {"clients": [], "decryption": "none"}
     if shared:
         vision_settings["fallbacks"] = [{"dest": XHTTP_SOCKET}]
@@ -261,6 +268,7 @@ def xray_template(p):
              "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": reality},
              "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}},
             xhttp_in,
+        ] + ([] if stealth(p) else [
             {"tag": "hy2", "port": p["hy2_port"], "protocol": "hysteria",
              "settings": {"version": 2, "users": []},
              "streamSettings": dict({"network": "hysteria", "hysteriaSettings": {"version": 2},
@@ -272,7 +280,7 @@ def xray_template(p):
             {"tag": "ss", "port": p["ss_port"], "protocol": "shadowsocks",
              "settings": {"method": "2022-blake3-aes-128-gcm", "password": p["ss_server_key"],
                           "clients": [], "network": "tcp,udp"}},
-        ] + domain_inbounds(p),
+        ] + domain_inbounds(p)),
         "outbounds": [{"tag": "direct", "protocol": "freedom"}, {"tag": "block", "protocol": "blackhole"}],
         "routing": {"rules": [
             {"ip": ["geoip:private"], "outboundTag": "block"},
@@ -1051,11 +1059,12 @@ def refresh_xray_config(h, p, log=print):
     adopt_server_secrets(h, p, log)
     if not p.get("hy2_pin") or not p.get("reality_public"):
         raise LinuxError("تنظیمات این سرور در ابزار کامل نیست؛ یک بار از «سرور جدید» نصبش کنید.")
-    try:
-        ensure_awg_hop(h, p, log)
-    except LinuxError as e:
-        log("⚠ پورت‌های جایگزین AmneziaWG اضافه نشد: %s" % str(e)[-300:])
-        p["awg"].pop("hop", None)
+    if not stealth(p):
+        try:
+            ensure_awg_hop(h, p, log)
+        except LinuxError as e:
+            log("⚠ پورت‌های جایگزین AmneziaWG اضافه نشد: %s" % str(e)[-300:])
+            p["awg"].pop("hop", None)
     p["extra_ips_live"] = check_extra_ips(h, p, log) if p.get("extra_ips") else []
     p.setdefault("xhttp_shared", XHTTP_ON_443)
     try:
@@ -1084,6 +1093,14 @@ def refresh_xray_config(h, p, log=print):
             return p
     raise LinuxError("Xray بعد از تنظیمات جدید اجرا نشد:\n%s"
                      % h.run("journalctl -u xray -n 20 --no-pager || true")[-1200:])
+
+
+def agent_inbounds(p):
+    """Inbound tag -> protocol, for pv-agent to fill with users."""
+    if stealth(p):
+        return {"vless-vision": "vless-vision", "vless-xhttp": "vless"}
+    return dict({"vless-vision": "vless-vision", "vless-xhttp": "vless", "hy2": "hysteria", "ss": "shadowsocks"},
+                **({"vless-cdn": "vless", "vless-dns": "vless"} if p.get("domain") else {}))
 
 
 def refreshed_entry(old_entry, p):
@@ -1560,6 +1577,12 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
 
     Returns (params, server entry for the app config)."""
     p = new_params(params)
+    if stealth(p):
+        # one HTTPS site on 443 and nothing else for users
+        p.pop("domain", None)
+        p["vision_port"] = 443
+        p["xhttp_shared"] = True
+        install_awg_too = False
     seen = linux_ip_seen_by_router or public_ip
     routers_cfg, radius_servers, allow = register_um(um_routers, name, seen, p, log, router_addresses)
 
@@ -1597,6 +1620,9 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
         h.write(XRAY_CONF_DIR + "/config.json", json.dumps(xray_template(p), indent=1))
         h.run("/usr/local/bin/xray run -test -config %s/config.json" % XRAY_CONF_DIR)
         h.run("systemctl enable xray >/dev/null 2>&1; systemctl restart xray")
+        if stealth(p):
+            # a server set up before with every protocol: AmneziaWG goes quiet
+            h.run("systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; true", check=False)
         awg = install_awg(h, p, log) if install_awg_too else False
         if awg:
             try:
@@ -1613,9 +1639,7 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
             "routers": routers_cfg,
             "radius": {"servers": radius_servers, "nas_ip": public_ip, "nas_identifier": "pv-" + name},
             "xray": {"template": XRAY_CONF_DIR + "/template.json", "config": XRAY_CONF_DIR + "/config.json",
-                     "inbounds": dict({"vless-vision": "vless-vision", "vless-xhttp": "vless",
-                                       "hy2": "hysteria", "ss": "shadowsocks"},
-                                      **({"vless-cdn": "vless", "vless-dns": "vless"} if p.get("domain") else {}))},
+                     "inbounds": agent_inbounds(p)},
             "interval": p.get("interval", 60),
         }
         if awg:
@@ -1664,7 +1688,11 @@ WEAK_TYPES = ("hysteria2", "shadowsocks-2022")
 def server_entry(name, host, p, awg=True):
     """What the apps need to connect (no secrets of other users: the per-user
     parts come from each user's own username and password)."""
-    entry = _server_entry(name, host, p, awg)
+    entry = _server_entry(name, host, p, awg and not stealth(p))
+    if stealth(p):
+        entry["protocols"] = [x for x in entry["protocols"]
+                              if x["type"] in ("vless-reality-vision", "vless-xhttp-reality")]
+        entry["stealth"] = True
     if not PUBLISH_WEAK:
         entry["protocols"] = [x for x in entry["protocols"] if x["type"] not in WEAK_TYPES]
     return entry

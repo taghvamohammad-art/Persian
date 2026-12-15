@@ -137,7 +137,7 @@ func diag() map[string]any {
 		}
 		json.Unmarshal(sv, &meta)
 		var r map[string]any
-		json.Unmarshal([]byte(pvcore.Probe(string(sv), user, pass, 7000)), &r)
+		json.Unmarshal([]byte(pvcore.ProbeEvery(string(sv), user, pass, 7000)), &r)
 		probes = append(probes, map[string]any{"name": meta.Name, "result": r})
 	}
 	out["probes"] = probes

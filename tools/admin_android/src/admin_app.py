@@ -1923,13 +1923,14 @@ class NewServerPage:
         self.domain = ltr_field("دامنه (Cloudflare؛ خالی = بدون CDN)")
         self.cf_token = ltr_field("توکن Cloudflare", password=True)
         self.chk_bot = ft.Checkbox(label="بات روی سرور قدیم متوقف شود (اگر در دسترس است)", value=True)
+        self.chk_stealth = ft.Checkbox(label="سرور کم‌ردپا: فقط Reality و XHTTP روی 443", value=True)
         self.btn_cfg = app.button("به‌روزرسانی سرورهای اپ و انتشار", self.publish_servers, icon=ft.Icons.PUBLISH)
         self.btn_cfg.disabled = True
         self.fresh = app.button("بکاپ تازه از سرور اصلی", self.fresh_backup, icon=ft.Icons.BACKUP)
         self.view = ft.Column([
             card("نوع سرور", self.mode, hint("سرور جدید را اول در «سرورها» اضافه کنید."), icon=ft.Icons.CATEGORY),
             card("مشخصات", ft.Row([self.target]), ft.Row([self.source]), ft.Row([self.backup]), self.ip,
-                 self.domain, self.cf_token, self.chk_bot, button_row(self.fresh), icon=ft.Icons.EDIT_NOTE),
+                 self.domain, self.cf_token, self.chk_stealth, self.chk_bot, button_row(self.fresh), icon=ft.Icons.EDIT_NOTE),
             card("اجرا", ft.Row([app.button("شروع / ادامه", self.go, primary=True, icon=ft.Icons.PLAY_ARROW)]),
                  button_row(self.btn_cfg), self.panel.view, icon=ft.Icons.ROCKET_LAUNCH, color=ACCENT)],
             spacing=12)
@@ -1950,7 +1951,7 @@ class NewServerPage:
         m = self.mode.value
         self.chk_bot.visible = m == "main"
         self.backup.visible = self.source.visible = self.fresh.visible = m != "linux"
-        self.domain.visible = self.cf_token.visible = m == "linux"
+        self.domain.visible = self.cf_token.visible = self.chk_stealth.visible = m == "linux"
         self.btn_cfg.content = "به‌روزرسانی سرورهای اپ و انتشار" if m == "main" else "اضافه کردن به سرورهای اپ و انتشار"
         if update:
             self.app.page.update()
@@ -1993,9 +1994,11 @@ class NewServerPage:
             return await self.app.info("خطا", "اول روتر یوزر منیجر (اصلی) را در «سرورها» تعریف کنید.")
         if tgt.get("role") != "linux":
             return await self.app.info("خطا", "نقش این سرور در «سرورها» باید «سرور لینوکس» باشد.")
-        if not await self.app.ask("تأیید", "روی «%s» Xray، AmneziaWG و سرویس هماهنگی با یوزر منیجر نصب می‌شود.\n"
+        stealth = bool(self.chk_stealth.value)
+        what = "Xray فقط با Reality و XHTTP روی 443 (کم‌ردپا)" if stealth else "Xray، AmneziaWG"
+        if not await self.app.ask("تأیید", "روی «%s» %s و سرویس هماهنگی با یوزر منیجر نصب می‌شود.\n"
                                            "روی %s هم دسترسی این سرور ثبت می‌شود.\nادامه؟"
-                                  % (router_label(tgt), "، ".join(router_label(r) for r in ums))):
+                                  % (router_label(tgt), what, "، ".join(router_label(r) for r in ums))):
             return
         name = re.sub(r"[^A-Za-z0-9_-]", "-", tgt.get("name") or tgt["id"])
         params = st.decrypt_blob(tgt.get("params")) or {}
@@ -2009,6 +2012,7 @@ class NewServerPage:
         else:
             params.pop("domain", None)
         params["cf_token"] = (self.cf_token.value or "").strip()
+        params["stealth"] = stealth
         if domain and not params["cf_token"] and not await self.app.ask(
                 "توکن Cloudflare", "توکن Cloudflare خالی است؛ رکوردهای دامنه را باید خودتان بسازید.\nادامه؟"):
             return

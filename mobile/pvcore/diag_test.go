@@ -148,3 +148,26 @@ func TestPingTunCarriesPings(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestDiagSplit(t *testing.T) {
+	r := io.MultiReader(strings.NewReader(strings.Repeat("a", 200<<10)), &slowReader{n: 64 << 10})
+	first, total := diagSplit(r, 4<<20)
+	if first.bytes < 128<<10 || total.bytes != 264<<10 {
+		t.Fatalf("first %d total %d", first.bytes, total.bytes)
+	}
+	if total.err != io.EOF {
+		t.Fatalf("err %v", total.err)
+	}
+}
+
+type slowReader struct{ n int }
+
+func (s *slowReader) Read(p []byte) (int, error) {
+	if s.n <= 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(5 * time.Millisecond)
+	k := min(len(p), 4096, s.n)
+	s.n -= k
+	return k, nil
+}

@@ -33,6 +33,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pvcreds  # noqa: E402
@@ -495,6 +496,237 @@ class Awg:
 
 # ====================================================================== the loop
 
+# ---------------------------------------------------------------- speed per ISP
+#
+# A filter rarely blocks a server's address outright any more: it slows it
+# down, for one operator at a time. The kernel already measures every TCP
+# connection (ss -ti); grouped by the users' operator this shows when one
+# operator's speed to this server falls for everyone at once (a user's own
+# bad line is one connection, not all of them). The bot reads the result
+# from the status page and tells the admin.
+
+ISP_ASNS = {                       # operator -> its autonomous systems
+    "همراه اول": [197207], "ایرانسل": [44244], "مخابرات": [58224], "رایتل": [57218],
+    "شاتل": [31549], "آسیاتک": [43754], "پارس‌آنلاین": [16322], "مبین‌نت": [50810],
+}
+ISP_FILE = "/var/lib/pv-agent/isp-prefixes.json"
+ISP_REFRESH = 7 * 86400
+PREFIX_URL = "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS%d"
+SPEED_PORT = 443
+SPEED_WINDOW = 10 * 60             # "now": the last 10 minutes
+SPEED_HISTORY = 24 * 3600          # the normal speed of an operator: the last day
+SPEED_MIN_BYTES = 200_000          # a connection that carried something
+SLOW_RATIO, BACK_RATIO = 0.25, 0.5 # below a quarter of normal: slow; back above half: normal
+SLOW_FLOOR_KBPS = 300              # without a normal yet: this slow is slow anyway
+
+
+def _rate_kbps(text):
+    m = _re.match(r"([\d.]+)([KMG]?)bps", text)
+    if not m:
+        return None
+    return float(m.group(1)) * {"": 0.001, "K": 1, "M": 1000, "G": 1_000_000}[m.group(2)]
+
+
+def parse_ss(text):
+    """Connections of `ss -tinH state established`: peer address and the
+    kernel's measurements (delivery rate, RTT, retransmitted segments)."""
+    out, cur = [], None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            parts = line.split()
+            if len(parts) < 4:
+                cur = None
+                continue
+            peer = parts[3]
+            host = peer.rsplit(":", 1)[0].strip("[]")
+            if host.startswith("::ffff:"):
+                host = host[7:]
+            cur = {"ip": host, "peer": peer}
+            out.append(cur)
+            continue
+        if cur is None:
+            continue
+        info = line.split()
+        for i, tok in enumerate(info):
+            if tok.startswith("rtt:"):
+                try:
+                    cur["rtt"] = float(tok[4:].split("/")[0])
+                except ValueError:
+                    pass
+            elif tok.startswith("bytes_acked:"):
+                cur["acked"] = int(tok.split(":")[1])
+            elif tok.startswith("data_segs_out:"):
+                cur["segs"] = int(tok.split(":")[1])
+            elif tok.startswith("retrans:"):
+                try:
+                    cur["retrans"] = int(tok.split("/")[-1])
+                except ValueError:
+                    pass
+            elif tok == "delivery_rate" and i + 1 < len(info):
+                cur["rate"] = _rate_kbps(info[i + 1])
+            elif tok == "app_limited":
+                cur["app_limited"] = True
+    return out
+
+
+def _median(xs):
+    xs = sorted(xs)
+    n = len(xs)
+    return 0 if not n else (xs[n // 2] if n % 2 else (xs[n // 2 - 1] + xs[n // 2]) / 2)
+
+
+class IspMap:
+    """IP address -> operator, from the prefixes the operators announce
+    (RIPE, refreshed weekly; the last copy is kept when RIPE does not answer)."""
+
+    def __init__(self, path=ISP_FILE, fetch=None):
+        self.path = path
+        self.fetch = fetch or self._fetch
+        self.nets = {}                 # first octet -> [(network int, mask int, name)]
+        self.loaded = 0
+
+    @staticmethod
+    def _fetch(asn):
+        with urllib.request.urlopen(PREFIX_URL % asn, timeout=20) as r:
+            data = json.load(r)
+        return [x["prefix"] for x in data.get("data", {}).get("prefixes", []) if ":" not in x.get("prefix", "")]
+
+    def refresh(self, now):
+        saved = {}
+        try:
+            with open(self.path) as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            pass
+        if not saved.get("isps") or now - saved.get("time", 0) > ISP_REFRESH:
+            got = {}
+            for name, asns in ISP_ASNS.items():
+                try:
+                    got[name] = [p for asn in asns for p in self.fetch(asn)]
+                except Exception as e:   # noqa: BLE001 - keep the last copy
+                    log.warning("isp prefixes %s: %s", name, e)
+                    got[name] = saved.get("isps", {}).get(name, [])
+            if any(got.values()):
+                saved = {"time": now, "isps": got}
+                try:
+                    os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                    with open(self.path + ".tmp", "w") as f:
+                        json.dump(saved, f)
+                    os.replace(self.path + ".tmp", self.path)
+                except OSError as e:
+                    log.warning("isp prefixes file: %s", e)
+        self.nets = {}
+        for name, prefixes in saved.get("isps", {}).items():
+            for pfx in prefixes:
+                try:
+                    addr, bits = pfx.split("/")
+                    bits = int(bits)
+                    net = struct.unpack("!I", socket.inet_aton(addr))[0]
+                except (ValueError, OSError):
+                    continue
+                mask = (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF
+                net &= mask
+                first = [net >> 24] if bits >= 8 else range((net >> 24), (net >> 24) + (1 << (8 - bits)))
+                for o in first:
+                    self.nets.setdefault(o, []).append((net, mask, name))
+        self.loaded = now
+
+    def isp(self, ip):
+        try:
+            x = struct.unpack("!I", socket.inet_aton(ip))[0]
+        except OSError:
+            return None
+        best = None
+        for net, mask, name in self.nets.get(x >> 24, ()):
+            if x & mask == net and (best is None or mask > best[0]):
+                best = (mask, name)
+        return best[1] if best else None
+
+
+class SpeedWatch:
+    """Each round: the speed of every busy connection to SPEED_PORT, by
+    operator. A connection limited by the sender (app_limited: the user is
+    not downloading much) says nothing about the network and is skipped."""
+
+    def __init__(self, isps=None, run=None, state=None):
+        self.isps = isps or IspMap()
+        self.run = run or (lambda: subprocess.run(
+            ["ss", "-tinH", "state", "established", "( sport = :%d )" % SPEED_PORT],
+            capture_output=True, text=True, timeout=20).stdout)
+        self.state = state if state is not None else {}   # kept in the agent's state file
+        self.samples = {}              # operator -> [(time, median kbps, connections)]
+
+    def round(self, now, background=True):
+        if now - self.isps.loaded > 86400 and not getattr(self, "_refreshing", False):
+            # RIPE may be slow: the users' accounting does not wait for it
+            self.isps.loaded = now
+            if background:
+                self._refreshing = True
+
+                def refresh():
+                    try:
+                        self.isps.refresh(now)
+                    finally:
+                        self._refreshing = False
+                import threading
+                threading.Thread(target=refresh, daemon=True).start()
+            else:
+                self.isps.refresh(now)
+        conns = parse_ss(self.run())
+        groups = {}
+        for c in conns:
+            name = self.isps.isp(c["ip"])
+            if name:
+                groups.setdefault(name, []).append(c)
+        hist = self.state.setdefault("speed_hist", {})        # operator -> [[hour, p75 kbps]]
+        status = self.state.setdefault("speed_slow", {})      # operator -> since
+        out = {}
+        for name in set(groups) | set(self.samples):
+            cs = groups.get(name, [])
+            busy = [c["rate"] for c in cs if c.get("rate") and c.get("acked", 0) >= SPEED_MIN_BYTES
+                    and not c.get("app_limited")]
+            segs = sum(c.get("segs", 0) for c in cs)
+            retr = sum(c.get("retrans", 0) for c in cs)
+            samples = [x for x in self.samples.get(name, []) if now - x[0] < SPEED_WINDOW]
+            if busy:
+                samples.append((now, _median(busy), len(busy)))
+            self.samples[name] = samples
+            if not cs and not samples:
+                continue
+            cur = _median([x[1] for x in samples]) if samples else None
+            # the normal speed: the best hours of the last day (not this window)
+            hours = [h for h in hist.get(name, []) if now - h[0] * 3600 < SPEED_HISTORY]
+            base = _median([h[1] for h in hours]) if len(hours) >= 3 else None
+            hour = int(now // 3600)
+            if busy and len(samples) >= 3 and status.get(name) is None:
+                rates = sorted(x[1] for x in samples)
+                p75 = rates[(len(rates) * 3) // 4]
+                if hours and hours[-1][0] == hour:
+                    hours[-1][1] = max(hours[-1][1], p75)
+                else:
+                    hours.append([hour, p75])
+            hist[name] = hours[-24:]
+            slow = status.get(name)
+            if cur is not None and len(samples) >= 5:
+                limit = base * SLOW_RATIO if base and base >= 4 * SLOW_FLOOR_KBPS else SLOW_FLOOR_KBPS
+                back = base * BACK_RATIO if base and base >= 4 * SLOW_FLOOR_KBPS else 2 * SLOW_FLOOR_KBPS
+                if slow is None and cur < limit:
+                    slow = status[name] = int(now)
+                    log.warning("speed: %s slow (%d kbps, normal %s)", name, cur, base and int(base))
+                elif slow is not None and cur >= back:
+                    slow = None
+                    status.pop(name, None)
+                    log.info("speed: %s normal again (%d kbps)", name, cur)
+            out[name] = {"kbps": None if cur is None else int(cur), "base_kbps": None if base is None else int(base),
+                         "rtt_ms": int(_median([c["rtt"] for c in cs if c.get("rtt")])) if cs else None,
+                         "retrans_pct": round(100.0 * retr / segs, 1) if segs else None,
+                         "conns": len(cs), "users": len({c["ip"] for c in cs}),
+                         "slow_since": slow}
+        return out
+
+
 class Agent:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -506,6 +738,7 @@ class Agent:
         self.awg = Awg(cfg["awg"], self.state.setdefault("awg_keys", {})) if cfg.get("awg") else None
         self.users = {}              # what the servers currently let in
         self.first = True
+        self.speed = SpeedWatch(state=self.state) if cfg.get("speed", True) else None
 
     def _load(self):
         try:
@@ -739,6 +972,11 @@ class Agent:
         status = {"seen_by_protocol": tried, "time": int(now), "allowed": len(self.users), "online": online, "by_protocol": by_proto,
                   "users_online": len(online), "um_source": getattr(self, "source", ""),
                   "blocked": len(self.state.get("blocked", {}))}
+        if self.speed:
+            try:
+                status["isp"] = self.speed.round(now)
+            except Exception as e:   # noqa: BLE001 - the users come first
+                log.warning("speed watch: %s", e)
         path = self.cfg.get("status_file", STATUS_FILE)
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)

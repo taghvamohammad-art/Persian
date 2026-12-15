@@ -414,6 +414,7 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 		var names []string
 		lastErr := "no protocol works"
 		up := false
+		t0 := time.Now()
 		kind := ""
 		attempts := plan(probeAll(servers, user, pass, fullNext), len(bypass) > 0)
 		if !fullNext {
@@ -475,6 +476,7 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 			continue
 		}
 		backoff = 5 * time.Second
+		note("connected in %d ms", time.Since(t0).Milliseconds())
 		s.mu.Lock()
 		switch {
 		case sstp:

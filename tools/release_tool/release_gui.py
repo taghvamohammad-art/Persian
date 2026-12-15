@@ -1982,6 +1982,10 @@ class NewServerPage(RouterPage):
         self.chk_bot = QCheckBox("بات روی سرور قدیم متوقف شود (اگر در دسترس است)")
         self.chk_bot.setChecked(True)
         orow.addWidget(self.chk_bot)
+        self.chk_stealth = QCheckBox("سرور کم‌ردپا: فقط Reality و XHTTP روی 443 (بدون UDP، AmneziaWG، CDN)")
+        self.chk_stealth.setChecked(True)
+        self.chk_stealth.setToolTip("دیرتر شناسایی می‌شود: از بیرون فقط یک سایت HTTPS معمولی است.")
+        orow.addWidget(self.chk_stealth)
         orow.addStretch()
         orow.addWidget(self.button("بکاپ تازه از سرور اصلی", self.fresh_backup))
         l2.addLayout(orow)
@@ -2017,6 +2021,7 @@ class NewServerPage(RouterPage):
         lin = self.mode_linux.isChecked()
         box = self.mode_box.isChecked()
         self.chk_bot.setVisible(main)
+        self.chk_stealth.setVisible(lin)
         self.backup.setVisible(not lin and not box)
         self.lbl_backup.setVisible(not lin and not box)
         for w in (self.domain, self.lbl_domain, self.cf_token, self.lbl_cf, self.extra, self.lbl_extra):
@@ -2111,12 +2116,14 @@ class NewServerPage(RouterPage):
                 return self.fail("«%s» آدرس IPv4 درست نیست." % part)
             if ip != new_ip and ip not in extra:
                 extra.append(ip)
+        stealth = self.chk_stealth.isChecked()
+        what = ("• نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent\n" if stealth else
+                "• نصب Xray (Reality، XHTTP، Hysteria2، Shadowsocks، CDN)، AmneziaWG با پورت‌های جایگزین و pv-agent\n")
         if QMessageBox.question(self, "تأیید",
-                "روی «%s» همه‌ی این‌ها خودکار انجام می‌شود:\n"
-                "• نصب Xray (Reality، XHTTP، Hysteria2، Shadowsocks، CDN)، AmneziaWG با پورت‌های جایگزین و pv-agent\n"
+                ("روی «%s» همه‌ی این‌ها خودکار انجام می‌شود:\n" + what +
                 "• زیردامنه‌ی Reality با گواهی واقعی (اگر دامنه و توکن هست)\n"
                 "• ثبت دسترسی روی %s و خبر دادن به بات\n"
-                "• اضافه شدن به تنظیمات اپ%s و انتشار آن\n\nادامه می‌دهید؟"
+                "• اضافه شدن به تنظیمات اپ%s و انتشار آن\n\nادامه می‌دهید؟")
                 % (router_label(tgt), "، ".join(router_label(r) for r in ums),
                    " (با %d IP اضافه)" % len(extra) if extra else "")) != QMessageBox.Yes:
             return
@@ -2133,6 +2140,7 @@ class NewServerPage(RouterPage):
             params.pop("domain", None)
         params["cf_token"] = self.cf_token.text().strip()
         params["extra_ips"] = extra
+        params["stealth"] = stealth
         if domain and not params["cf_token"] and QMessageBox.question(
                 self, "توکن Cloudflare", "توکن Cloudflare خالی است؛ رکوردهای دامنه را باید خودتان بسازید.\n"
                 "بدون توکن ادامه می‌دهید؟") != QMessageBox.Yes:

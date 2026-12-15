@@ -202,6 +202,8 @@ def main():
             problems.append("status: %s use not seen" % tag)
     try:
         json.loads(stat)["online"]
+        if not isinstance(json.loads(stat).get("isp"), dict):
+            problems.append("status page: no speed per operator (isp)")
     except (ValueError, KeyError):
         problems.append("status page for the bot: %r" % stat[:200])
     if sh("curl -s -o /dev/null -w '%%{http_code}' --max-time 10 http://127.0.0.1/pvs/wrong", check=False).strip() == "200" \
@@ -305,6 +307,9 @@ def main():
         else:
             problems.append("AmneziaWG not installed")
 
+    step("low-footprint server: the same server set up again with only Reality and XHTTP on 443")
+    problems += stealth_test(params, connect_linux, ip, probe_json)
+
     step("UM1 dies: the agent keeps going with UM2")
     with base.connector("B")() as r:
         r.run("/user-manager user add name=%s password=%s" % (USER2, PASS2))
@@ -325,6 +330,57 @@ def main():
     if problems:
         raise SystemExit("PROBLEMS:\n  " + "\n  ".join(problems))
     print("\nLINUX ALL OK")
+
+
+def stealth_test(params, connect_linux, ip, probe_json):
+    import linux
+    problems = []
+    try:
+        p, e = linux.setup_linux(
+            connect_linux, [(base.connector("A"), "A"), (base.connector("B"), "B")], "it1", ip,
+            params=dict(params, stealth=True), log=print, linux_ip_seen_by_router=base.SLIRP_HOST,
+            router_addresses=REACH)
+    except Exception as ex:   # noqa: BLE001
+        return ["stealth setup: %s" % ex]
+    print(json.dumps(e, indent=1))
+    if [x["type"] for x in e["protocols"]] != ["vless-reality-vision", "vless-xhttp-reality"] \
+            or {x["port"] for x in e["protocols"]} != {443}:
+        problems.append("stealth entry: %s" % [(x["type"], x.get("port")) for x in e["protocols"]])
+    time.sleep(15)
+    udp = sh("ss -lunp | grep -E 'xray|awg' || true", check=False)
+    tcp = sh("ss -ltnp | grep xray || true", check=False)
+    print(udp, tcp)
+    if udp.strip():
+        problems.append("stealth: Xray/AmneziaWG still listen on UDP:\n%s" % udp)
+    ports = set(re.findall(r":(\d+)\s", tcp))
+    if ports - {"443", "10085"}:
+        problems.append("stealth: Xray listens on TCP ports %s" % sorted(ports))
+    if sh("ip link show awg0 >/dev/null 2>&1 && echo up || true", check=False).strip() == "up":
+        problems.append("stealth: AmneziaWG still up")
+    path = tempfile.mktemp(suffix=".json")
+    with open(path, "w") as f:
+        json.dump(dict(e, host="127.0.0.1"), f)
+    out = sh("/tmp/pvprobe -entry %s -user %s -pass %s -timeout 10000" % (path, USER, PASS), check=False)
+    print(out)
+    res = probe_json(out)
+    for kind in ("vless-reality-vision", "vless-xhttp-reality"):
+        if not isinstance(res.get(kind), int) or res[kind] < 0:
+            problems.append("stealth: %s does not connect: %s" % (kind, res.get("errors", {}).get(kind)))
+    # the app's connect probe does not wait for a blocked protocol: one that
+    # never answers (Hysteria2 on a closed port) next to Reality
+    with open(path, "w") as f:
+        json.dump(dict(e, host="127.0.0.1", protocols=e["protocols"] + [
+            {"type": "hysteria2", "port": 9, "pin_sha256": "00" * 32}]), f)
+    t = time.time()
+    out = sh("/tmp/pvprobe -quick -entry %s -user %s -pass %s -timeout 10000" % (path, USER, PASS), check=False)
+    took = time.time() - t
+    print(out, "took %.1fs" % took)
+    res = probe_json(out)
+    if not isinstance(res.get("vless-reality-vision"), int) or res["vless-reality-vision"] < 0:
+        problems.append("quick probe: Reality not found: %s" % out[-300:])
+    if took > 4:
+        problems.append("quick probe waited for the blocked protocol: %.1fs" % took)
+    return problems
 
 
 def lab_test(params, connect_linux):
