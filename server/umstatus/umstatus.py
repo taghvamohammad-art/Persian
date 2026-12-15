@@ -48,6 +48,11 @@ DEFAULTS = {
     "stale_seconds": 3600,
     # profiles, their limits and the router's clock change rarely
     "profile_cache_seconds": 600,
+    # renewed users: the router's lifetime totals minus a base kept per
+    # profile (made once from the sessions), instead of adding up their
+    # sessions on every request; false = always the sessions
+    "usage_base": True,
+    "usage_bases_file": "/app/usage_bases.json",
     "app_config_file": "/app/app_config.signed.json",
     "app_apk_file": "/app/app.apk",
     # public half of the owner's config-signing key; enables /v1/publish
@@ -270,9 +275,64 @@ def profile_info(router, prof_name, cache):
 RUNNING_STATES = ("running-active", "running")
 
 
-def build_status(router, username, user_id, now=None, pcache=None):
+def sessions_since(router, username, start):
+    """Download and upload of the user's sessions started at or after start."""
+    down = up = 0
+    for s in router.sessions(username):
+        started = parse_dt(s.get("started"))
+        if started is not None and started >= start:
+            down += parse_size(s.get("download"))
+            up += parse_size(s.get("upload"))
+    return down, up
+
+
+class UsageBases:
+    """Per user: the router's lifetime totals (download, upload) at the start
+    of the profile now running, for the key "profile|end-time" of that
+    profile. Current usage = lifetime totals now - base. Made once from the
+    sessions of the profile, so the session table is not scanned again (and
+    old sessions may be removed). Kept in a file: survives restarts."""
+
+    def __init__(self, path):
+        self.path = path
+        self.lock = threading.Lock()
+        self.data = None
+
+    def _load(self):
+        if self.data is None:
+            try:
+                with open(self.path) as f:
+                    self.data = json.load(f)
+                if not isinstance(self.data, dict):
+                    self.data = {}
+            except (OSError, ValueError):
+                self.data = {}
+        return self.data
+
+    def get(self, username, key):
+        with self.lock:
+            b = self._load().get(username)
+        if isinstance(b, dict) and b.get("key") == key:
+            return int(b.get("down", 0)), int(b.get("up", 0))
+        return None
+
+    def put(self, username, key, down, up):
+        with self.lock:
+            data = self._load()
+            data[username] = {"key": key, "down": int(down), "up": int(up)}
+            try:
+                tmp = self.path + ".tmp"
+                with open(tmp, "w") as f:
+                    json.dump(data, f)
+                os.replace(tmp, self.path)
+            except OSError as e:     # kept in memory; tried again with the next base
+                log("usage bases file: %s" % e)
+
+
+def build_status(router, username, user_id, now=None, pcache=None, bases=None):
     """Everything the app shows, for one user. Password is NOT checked here.
-    pcache: profile details kept between calls (see Service)."""
+    pcache: profile details kept between calls (see Service).
+    bases: UsageBases for renewed users (None: add up their sessions)."""
     if now is None:
         now = parse_clock(router.clock())
     profiles = router.user_profiles(username)
@@ -325,18 +385,28 @@ def build_status(router, username, user_id, now=None, pcache=None):
         mon = router.monitor(user_id)
         down = parse_size(mon.get("total-download"))
         up = parse_size(mon.get("total-upload"))
+    elif bases is not None:
+        key = "%s|%s" % (cur.get("profile", ""), cur.get("end-time", ""))
+        base = bases.get(username, key)
+        if base is None:
+            # once per profile: the sessions first, then the totals (a few
+            # bytes moving in between count for the user, not against him)
+            down, up = sessions_since(router, username, start)
+            mon = router.monitor(user_id)
+            bases.put(username, key, parse_size(mon.get("total-download")) - down,
+                      parse_size(mon.get("total-upload")) - up)
+        else:
+            mon = router.monitor(user_id)
+            # never below zero (the router's counters can be reset)
+            down = max(0, parse_size(mon.get("total-download")) - base[0])
+            up = max(0, parse_size(mon.get("total-upload")) - base[1])
     else:
         # Renewed user: add up the sessions that started in the current
         # profile. (Lifetime totals minus older sessions does NOT work: the
         # session table no longer holds the user's full history.)
         # A session that was already open when the previous profile ran out
         # is counted entirely in the previous profile.
-        down = up = 0
-        for s in router.sessions(username):
-            started = parse_dt(s.get("started"))
-            if started is not None and started >= start:
-                down += parse_size(s.get("download"))
-                up += parse_size(s.get("upload"))
+        down, up = sessions_since(router, username, start)
 
     lim = info["limits"]
     remaining = []
@@ -696,6 +766,7 @@ class Service:
         self.publisher = Publisher(cfg)
         self.pcache, self.pcache_at = {}, 0.0
         self.clock_offset, self.clock_at = None, 0.0
+        self.bases = UsageBases(cfg["usage_bases_file"]) if cfg.get("usage_base", True) else None
 
     def _router_now(self):
         """The router's time without asking it every time (offset kept)."""
@@ -713,7 +784,7 @@ class Service:
 
     def _build(self, username, rec):
         body = build_status(self.router, username, rec.get(".id", username),
-                            now=self._router_now(), pcache=self._profiles())
+                            now=self._router_now(), pcache=self._profiles(), bases=self.bases)
         body["disabled"] = is_true(rec.get("disabled"))
         with self.cache_lock:
             self.cache[username] = (time.monotonic(), body)

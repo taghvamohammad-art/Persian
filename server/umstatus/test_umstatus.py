@@ -528,3 +528,67 @@ class Publish(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsageBase(unittest.TestCase):
+    """Renewed users: lifetime totals minus a base made once from the sessions."""
+    PROF = [{"user": "25g8282", "profile": "30d-25G", "state": "used",
+             "end-time": "2026-10-31 10:00:00"},
+            {"user": "25g8282", "profile": "30d-25G", "state": "running-active",
+             "end-time": "2026-12-05 19:19:16"}]
+
+    def setUp(self):
+        import tempfile, os
+        self.path = os.path.join(tempfile.mkdtemp(), "bases.json")
+
+    def router(self):
+        old = [("2026-10-01 10:00:00", "20.0GiB", "1.0GiB")]
+        return FakeRouter(extra_sessions=old, profiles=[dict(p) for p in self.PROF])
+
+    def test_same_as_sessions_then_no_session_scan(self):
+        r = self.router()
+        plain = u.build_status(r, "25g8282", "*FE")["current"]["used_bytes"]
+        bases = u.UsageBases(self.path)
+        first = u.build_status(r, "25g8282", "*FE", bases=bases)["current"]
+        self.assertEqual(first["used_bytes"], plain)
+        # more traffic in the current profile; the sessions are not read again
+        r.data["/user-manager/session"].append(
+            {"user": "25g8282", "started": "2026-11-07 20:00:00", "download": "100.0MiB", "upload": "10.0MiB"})
+        r.calls.clear()
+        again = u.build_status(r, "25g8282", "*FE", bases=u.UsageBases(self.path))["current"]   # after a restart
+        self.assertNotIn("/user-manager/session/print", r.calls)
+        self.assertEqual(again["used_bytes"], plain + 110 * MiB)
+        self.assertEqual(again["used_bytes"], u.build_status(r, "25g8282", "*FE")["current"]["used_bytes"])
+
+    def test_old_sessions_removed_later_change_nothing(self):
+        r = self.router()
+        bases = u.UsageBases(self.path)
+        before = u.build_status(r, "25g8282", "*FE", bases=bases)["current"]["used_bytes"]
+        # the cleanup removes the old profile's session; the router's lifetime totals keep it
+        totals = r.post("/user-manager/user/monitor", {})[0]
+        r.post_monitor_override = totals
+        r.data["/user-manager/session"] = [x for x in r.data["/user-manager/session"]
+                                           if x["started"] >= "2026-11"]
+        self.assertEqual(u.build_status(r, "25g8282", "*FE", bases=bases)["current"]["used_bytes"], before)
+
+    def test_new_profile_new_base(self):
+        r = self.router()
+        bases = u.UsageBases(self.path)
+        u.build_status(r, "25g8282", "*FE", bases=bases)
+        r.data["/user-manager/user-profile"][1]["end-time"] = "2027-01-05 19:19:16"   # renewed again
+        r.calls.clear()
+        u.build_status(r, "25g8282", "*FE", bases=bases)
+        self.assertIn("/user-manager/session/print", r.calls)
+
+    def test_counters_reset_never_negative(self):
+        r = self.router()
+        bases = u.UsageBases(self.path)
+        u.build_status(r, "25g8282", "*FE", bases=bases)
+        r.post_monitor_override = {"total-download": "0B", "total-upload": "0B"}
+        c = u.build_status(r, "25g8282", "*FE", bases=bases)["current"]
+        self.assertEqual(c["used_bytes"], 0)
+
+    def test_service_uses_bases_unless_off(self):
+        cfg = dict(CFG, usage_bases_file=self.path)
+        self.assertIsNotNone(u.Service(FakeRouter(), cfg).bases)
+        self.assertIsNone(u.Service(FakeRouter(), dict(cfg, usage_base=False)).bases)
