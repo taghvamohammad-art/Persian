@@ -373,8 +373,12 @@ def stealth_test(params, connect_linux, ip, probe_json):
         with open(path, "w") as f:
             json.dump(dict(e, host="127.0.0.1", protocols=protocols), f)
         t = time.time()
-        out = sh("/tmp/pvprobe -quick -entry %s -user %s -pass %s -timeout 10000" % (path, USER, PASS), check=False)
-        return out, time.time() - t
+        out = sh("/tmp/pvprobe -quick -entry %s -user %s -pass %s -timeout 10000 2>&1" % (path, USER, PASS),
+                 check=False)
+        wall = time.time() - t
+        m = re.search(r"probe: (\d+) ms", out)
+        print("probe %s, process %.1fs" % (m and m.group(0), wall))
+        return out, int(m.group(1)) / 1000.0 if m else wall
     _, plain = quick(e["protocols"])
     out, took = quick(e["protocols"] + [{"type": "hysteria2", "port": 9, "pin_sha256": "00" * 32}])
     print(out, "took %.1fs (without the blocked one %.1fs)" % (took, plain))

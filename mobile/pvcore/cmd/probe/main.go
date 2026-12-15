@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"time"
 
 	"persianvpn/mobile/pvcore"
 )
@@ -22,10 +23,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
-	res := pvcore.ProbeEvery(string(b), *user, *pass, *timeout)
+	t := time.Now()
+	var res string
 	if *quick {
 		res = pvcore.Probe(string(b), *user, *pass, *timeout)
+	} else {
+		res = pvcore.ProbeEvery(string(b), *user, *pass, *timeout)
 	}
+	fmt.Fprintf(os.Stderr, "probe: %d ms\n", time.Since(t).Milliseconds())
 	fmt.Println(res)
 	fmt.Println("best:", pvcore.Best(res))
 	if *pool {
