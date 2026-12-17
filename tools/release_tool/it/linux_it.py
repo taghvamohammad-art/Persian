@@ -351,7 +351,7 @@ def dedicated_test(params, connect_linux, ip):
     try:
         p, e = linux.setup_linux(
             connect_linux, [(base.connector("B"), "B")], "it1", ip,
-            params=dict(params, stealth=True, dedicated=12), log=print,
+            params=dict(params, dedicated=12), log=print,
             linux_ip_seen_by_router=base.SLIRP_HOST, router_addresses={"B": REACH["B"]})
     except Exception as ex:   # noqa: BLE001
         return ["dedicated setup: %s" % ex]
