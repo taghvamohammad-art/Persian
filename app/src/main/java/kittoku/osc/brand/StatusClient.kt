@@ -44,6 +44,7 @@ internal data class AccountStatus(
     val next: List<NextProfile> = emptyList(),
     val disabled: Boolean = false,
     @SerialName("server_time") val serverTime: String = "",
+    val group: String? = null,       // a reseller's own server (see ServerGroups)
 )
 
 internal sealed class StatusResult {

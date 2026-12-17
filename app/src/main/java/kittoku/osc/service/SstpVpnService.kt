@@ -279,12 +279,20 @@ class SstpVpnService : VpnService() {
      * SSTP when none of them works.
      */
     private fun startConnection() {
+        // a reseller's own server: his users use it and nothing else (no SSTP)
+        val group = kittoku.osc.brand.BrandSession.serverGroup(prefs)
         val linux = try {
-            kittoku.osc.brand.ConfigManager.current(this).linuxServers.map { it.toString() }
+            kittoku.osc.brand.ServerGroups.pick(
+                kittoku.osc.brand.ConfigManager.current(this).linuxServers, group).map { it.toString() }
         } catch (_: Exception) {
             emptyList()
         }
         if (linux.isEmpty()) {
+            if (group != null) {
+                logWriter?.report("no server of this account's own group in the config")
+                onLinuxTunnelLost()
+                return
+            }
             initializeClient()
             return
         }
@@ -304,6 +312,11 @@ class SstpVpnService : VpnService() {
             tunnel.close()
             if (linuxTunnel === tunnel) linuxTunnel = null
             if (!isActive) return@launch
+            if (group != null) {
+                logWriter?.report("own server not reachable (no SSTP for this account)")
+                onLinuxTunnelLost()
+                return@launch
+            }
             logWriter?.report("no Linux protocol works, falling back to SSTP")
             initializeClient()
             watchLinuxReturn(linux)

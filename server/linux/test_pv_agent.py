@@ -256,7 +256,7 @@ class AgentTests(unittest.TestCase):
     def test_session_lifecycle(self):
         agent, srv = self.make({"25g00001": "abc123"})
         router_users = {"25g00001": "abc123"}
-        pa.fetch_users = lambda routers: (router_users, "um1")
+        pa.fetch_users = lambda routers, dedicated=None: (router_users, "um1")
         agent.sync_users()
         self.assertEqual(agent.xray.users, router_users)
         agent.xray.pending = {"25g00001": [100, 2000]}
@@ -275,7 +275,7 @@ class AgentTests(unittest.TestCase):
         Manager ends sessions over the shared-users limit and their traffic is
         lost, so all of a user's protocols go into one session."""
         agent, srv = self.make({"25g00001": "abc123"})
-        pa.fetch_users = lambda routers: ({"25g00001": "abc123"}, "um1")
+        pa.fetch_users = lambda routers, dedicated=None: ({"25g00001": "abc123"}, "um1")
         agent.sync_users()
         agent.xray.pending = {"25g00001@vless-vision": [10, 100], "25g00001@hy2": [5, 50000]}
         agent.account(agent.collect(), now=1000)
@@ -350,7 +350,7 @@ class AgentTests(unittest.TestCase):
         each. Those must not take the user's shared-users slot in User Manager."""
         agent, srv = self.make({"25g00001": "abc123"})
         agent.cfg["min_start"] = pa.MIN_START
-        pa.fetch_users = lambda routers: ({"25g00001": "abc123"}, "um1")
+        pa.fetch_users = lambda routers, dedicated=None: ({"25g00001": "abc123"}, "um1")
         agent.sync_users()
         agent.account({"25g00001|hy2": [3000, 5000]}, now=1000)          # a probe
         self.assertEqual(srv.accounting, [])
@@ -365,7 +365,7 @@ class AgentTests(unittest.TestCase):
     def test_rejected_user_is_removed(self):
         agent, srv = self.make({})                         # User Manager says no (e.g. volume used up)
         router_users = {"25g00001": "abc123"}
-        pa.fetch_users = lambda routers: (router_users, "um1")
+        pa.fetch_users = lambda routers, dedicated=None: (router_users, "um1")
         agent.sync_users()
         agent.xray.pending = {"25g00001": [1, 1]}
         agent.account(agent.collect())

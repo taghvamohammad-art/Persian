@@ -232,9 +232,48 @@ def build_main():
     import provision
     assert provision.health("https://127.0.0.1:%d/health" % VM["A"]["https"]), "umstatus health on A"
     sstp_login("A")
+    # a reseller's own-server user: User Manager group without MS-CHAPv2
+    with connector("A")() as r:
+        for c in ["/user-manager user group add name=pv-dedicated outer-auths=pap",
+                  '/user-manager user add name=ded01 password=ded12345 group=pv-dedicated comment="o:1 #d12"',
+                  "/user-manager user-profile add user=ded01 profile=30d-25G"]:
+            print(">", c)
+            r.run(c)
+    sstp_refused("A", "ded01", "ded12345")
+    sstp_login("A")          # everyone else: unchanged
 
 
 # ---------------------------------------------------------------- SSTP login from the host (real auth)
+
+def sstp_refused(name, user, password):
+    """SSTP must NOT work for this user (a reseller's own-server user:
+    group pv-dedicated allows only PAP, SSTP needs MS-CHAPv2)."""
+    step("SSTP refused for %s via %s" % (user, name))
+    p = subprocess.Popen(
+        ["sudo", "sstpc", "--cert-warn", "--log-stderr", "--log-level", "3", "--user", user,
+         "--password", password, "127.0.0.1:%d" % VM[name]["sstp"], "require-mschap-v2", "noauth",
+         "nodefaultroute", "nodetach", "noipdefault"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    got = False
+    for _ in range(20):
+        time.sleep(1)
+        out = subprocess.run(["ip", "-4", "addr"], capture_output=True, text=True).stdout
+        if re.search(r"ppp\d+.*\n\s+inet 10\.10\.10\.", out):
+            got = True
+            break
+        if p.poll() is not None:
+            break
+    subprocess.run(["sudo", "pkill", "-f", "sstpc"], check=False)
+    try:
+        out, _ = p.communicate(timeout=10)
+    except subprocess.TimeoutExpired:
+        out = b""
+    print(out.decode(errors="replace")[-800:])
+    if got:
+        raise SystemExit("SSTP login of %s via %s WORKED (must be refused)" % (user, name))
+    print("SSTP refused for %s via %s: OK" % (user, name))
+    time.sleep(3)
+
 
 def sstp_login(name, user=UM_USER, password=UM_PASS):
     step("SSTP login via %s" % name)

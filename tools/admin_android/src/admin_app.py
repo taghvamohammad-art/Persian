@@ -1924,13 +1924,17 @@ class NewServerPage:
         self.cf_token = ltr_field("توکن Cloudflare", password=True)
         self.chk_bot = ft.Checkbox(label="بات روی سرور قدیم متوقف شود (اگر در دسترس است)", value=True)
         self.chk_stealth = ft.Checkbox(label="سرور کم‌ردپا: فقط Reality و XHTTP روی 443", value=True)
+        self.dedicated = ft.TextField(label="اختصاصی برای ریسلر کد (خالی = اشتراکی)",
+                                      keyboard_type=ft.KeyboardType.NUMBER)
+        self.chk_replace = ft.Checkbox(label="جایگزین سرور قبلی همین ریسلر", value=True)
         self.btn_cfg = app.button("به‌روزرسانی سرورهای اپ و انتشار", self.publish_servers, icon=ft.Icons.PUBLISH)
         self.btn_cfg.disabled = True
         self.fresh = app.button("بکاپ تازه از سرور اصلی", self.fresh_backup, icon=ft.Icons.BACKUP)
         self.view = ft.Column([
             card("نوع سرور", self.mode, hint("سرور جدید را اول در «سرورها» اضافه کنید."), icon=ft.Icons.CATEGORY),
             card("مشخصات", ft.Row([self.target]), ft.Row([self.source]), ft.Row([self.backup]), self.ip,
-                 self.domain, self.cf_token, self.chk_stealth, self.chk_bot, button_row(self.fresh), icon=ft.Icons.EDIT_NOTE),
+                 self.domain, self.cf_token, self.chk_stealth, self.dedicated, self.chk_replace,
+                 self.chk_bot, button_row(self.fresh), icon=ft.Icons.EDIT_NOTE),
             card("اجرا", ft.Row([app.button("شروع / ادامه", self.go, primary=True, icon=ft.Icons.PLAY_ARROW)]),
                  button_row(self.btn_cfg), self.panel.view, icon=ft.Icons.ROCKET_LAUNCH, color=ACCENT)],
             spacing=12)
@@ -1952,6 +1956,7 @@ class NewServerPage:
         self.chk_bot.visible = m == "main"
         self.backup.visible = self.source.visible = self.fresh.visible = m != "linux"
         self.domain.visible = self.cf_token.visible = self.chk_stealth.visible = m == "linux"
+        self.dedicated.visible = self.chk_replace.visible = m == "linux"
         self.btn_cfg.content = "به‌روزرسانی سرورهای اپ و انتشار" if m == "main" else "اضافه کردن به سرورهای اپ و انتشار"
         if update:
             self.app.page.update()
@@ -1995,7 +2000,13 @@ class NewServerPage:
         if tgt.get("role") != "linux":
             return await self.app.info("خطا", "نقش این سرور در «سرورها» باید «سرور لینوکس» باشد.")
         stealth = bool(self.chk_stealth.value)
+        ded = (self.dedicated.value or "").strip()
+        if ded and not ded.isdigit():
+            return await self.app.info("خطا", "کد ریسلر باید عدد باشد (همان که بات نشان می‌دهد).")
+        ded = int(ded) if ded else None
         what = "Xray فقط با Reality و XHTTP روی 443 (کم‌ردپا)" if stealth else "Xray، AmneziaWG"
+        if ded is not None:
+            what += "، اختصاصی ریسلر کد %d (فقط یوزرهای او، بدون SSTP برایشان)" % ded
         if not await self.app.ask("تأیید", "روی «%s» %s و سرویس هماهنگی با یوزر منیجر نصب می‌شود.\n"
                                            "روی %s هم دسترسی این سرور ثبت می‌شود.\nادامه؟"
                                   % (router_label(tgt), what, "، ".join(router_label(r) for r in ums))):
@@ -2013,6 +2024,11 @@ class NewServerPage:
             params.pop("domain", None)
         params["cf_token"] = (self.cf_token.value or "").strip()
         params["stealth"] = stealth
+        if ded is not None:
+            params["dedicated"] = ded
+        else:
+            params.pop("dedicated", None)
+        replace = bool(self.chk_replace.value)
         if domain and not params["cf_token"] and not await self.app.ask(
                 "توکن Cloudflare", "توکن Cloudflare خالی است؛ رکوردهای دامنه را باید خودتان بسازید.\nادامه؟"):
             return
@@ -2033,7 +2049,8 @@ class NewServerPage:
         p, entry = await self.app.run(self.panel, job)
         tgt["params"] = st.encrypt_blob(p)
         s.save()
-        self.result = {"linux": True, "entry": entry, "target": tgt["id"], "new_ip": new_ip, "main": False}
+        self.result = {"linux": True, "entry": entry, "target": tgt["id"], "new_ip": new_ip, "main": False,
+                       "replace": replace}
         self.panel.add("✓ سرور لینوکس آماده است: %s" % "، ".join(x["type"] for x in entry["protocols"]))
         self.btn_cfg.disabled = False
         msg = "سرور لینوکس آماده است.\nحالا «%s» را بزنید تا اپ‌ها آن را بشناسند." % self.btn_cfg.content
@@ -2122,7 +2139,7 @@ class NewServerPage:
             return await self.app.info("خطا", str(e))
         tgt = s.router(res["target"])
         if res.get("linux"):
-            new_cfg = pv.add_linux_server(cfg, res["entry"])
+            new_cfg = pv.add_linux_server(cfg, res["entry"], replace_group=res.get("replace", False))
             text = "سرور لینوکس %s به تنظیمات اپ اضافه می‌شود." % res["new_ip"]
         elif res["main"]:
             new_cfg = pv.move_server_in_config(cfg, res["old_ip"], res["new_ip"])

@@ -1986,6 +1986,14 @@ class NewServerPage(RouterPage):
         self.chk_stealth.setChecked(True)
         self.chk_stealth.setToolTip("دیرتر شناسایی می‌شود: از بیرون فقط یک سایت HTTPS معمولی است.")
         orow.addWidget(self.chk_stealth)
+        self.dedicated = QLineEdit()
+        self.dedicated.setPlaceholderText("اختصاصی برای ریسلر کد (خالی = اشتراکی)")
+        self.dedicated.setToolTip("کد ریسلر را بات موقع ساخت ریسلر اختصاصی نشان می‌دهد.\n"
+                                  "فقط یوزرهای همان ریسلر به این سرور وصل می‌شوند و فقط به همین سرور.")
+        orow.addWidget(self.dedicated)
+        self.chk_replace = QCheckBox("جایگزین سرور قبلی همین ریسلر")
+        self.chk_replace.setChecked(True)
+        orow.addWidget(self.chk_replace)
         orow.addStretch()
         orow.addWidget(self.button("بکاپ تازه از سرور اصلی", self.fresh_backup))
         l2.addLayout(orow)
@@ -2022,6 +2030,8 @@ class NewServerPage(RouterPage):
         box = self.mode_box.isChecked()
         self.chk_bot.setVisible(main)
         self.chk_stealth.setVisible(lin)
+        self.dedicated.setVisible(lin)
+        self.chk_replace.setVisible(lin)
         self.backup.setVisible(not lin and not box)
         self.lbl_backup.setVisible(not lin and not box)
         for w in (self.domain, self.lbl_domain, self.cf_token, self.lbl_cf, self.extra, self.lbl_extra):
@@ -2117,7 +2127,12 @@ class NewServerPage(RouterPage):
             if ip != new_ip and ip not in extra:
                 extra.append(ip)
         stealth = self.chk_stealth.isChecked()
-        what = ("• نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent\n" if stealth else
+        ded = self.dedicated.text().strip()
+        if ded and not ded.isdigit():
+            return self.fail("کد ریسلر باید عدد باشد (همان که بات نشان می‌دهد).")
+        ded = int(ded) if ded else None
+        what = (("• سرور اختصاصی ریسلر کد %d: فقط یوزرهای او، و آن‌ها فقط همین سرور (بدون SSTP)\n" % ded)
+                if ded is not None else "") + ("• نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent\n" if stealth else
                 "• نصب Xray (Reality، XHTTP، Hysteria2، Shadowsocks، CDN)، AmneziaWG با پورت‌های جایگزین و pv-agent\n")
         if QMessageBox.question(self, "تأیید",
                 ("روی «%s» همه‌ی این‌ها خودکار انجام می‌شود:\n" + what +
@@ -2141,6 +2156,11 @@ class NewServerPage(RouterPage):
         params["cf_token"] = self.cf_token.text().strip()
         params["extra_ips"] = extra
         params["stealth"] = stealth
+        if ded is not None:
+            params["dedicated"] = ded
+        else:
+            params.pop("dedicated", None)
+        replace = self.chk_replace.isChecked()
         if domain and not params["cf_token"] and QMessageBox.question(
                 self, "توکن Cloudflare", "توکن Cloudflare خالی است؛ رکوردهای دامنه را باید خودتان بسازید.\n"
                 "بدون توکن ادامه می‌دهید؟") != QMessageBox.Yes:
@@ -2166,7 +2186,8 @@ class NewServerPage(RouterPage):
             p, entry = res
             tgt["params"] = st.encrypt_blob(p)
             self.settings.save()
-            self.result = {"linux": True, "entry": entry, "target": tgt["id"], "new_ip": new_ip, "main": False}
+            self.result = {"linux": True, "entry": entry, "target": tgt["id"], "new_ip": new_ip, "main": False,
+                           "replace": replace}
             self.log.appendPlainText("\n✓ سرور لینوکس آماده است: %s" % "، ".join(x["type"] for x in entry["protocols"]))
             self.btn_cfg.allowed = True
             self.btn_cfg.setEnabled(True)
@@ -2317,7 +2338,7 @@ class NewServerPage(RouterPage):
             return self.fail(str(e))
         tgt = self.settings.router(res["target"])
         if res.get("linux"):
-            new_cfg = pv.add_linux_server(cfg, res["entry"])
+            new_cfg = pv.add_linux_server(cfg, res["entry"], replace_group=res.get("replace", False))
             # its extra addresses: old entries out, the current ones in
             new_cfg["linux_servers"] = [e for e in new_cfg["linux_servers"]
                                         if e.get("extra_of") != res["entry"]["name"]]

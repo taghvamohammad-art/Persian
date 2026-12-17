@@ -327,9 +327,61 @@ def main():
     if USER2 not in um_usage("B", USER2):
         problems.append("no accounting on UM2 after failover")
 
+    step("a reseller's own server: only his users (#d12, group without SSTP), and the agent's PAP check passes")
+    problems += dedicated_test(params, connect_linux, ip)
+
     if problems:
         raise SystemExit("PROBLEMS:\n  " + "\n  ".join(problems))
     print("\nLINUX ALL OK")
+
+
+DUSER, DPASS = "25g00009", "ded12345"
+
+
+def dedicated_test(params, connect_linux, ip):
+    """UM1 is down by now: UM2 (B) is the source."""
+    import linux
+    problems = []
+    with base.connector("B")() as r:
+        for c in ["/user-manager user group add name=pv-dedicated outer-auths=pap",
+                  '/user-manager user add name=%s password=%s group=pv-dedicated comment="o:1 #d12"' % (DUSER, DPASS),
+                  "/user-manager user-profile add user=%s profile=30d-25G" % DUSER]:
+            print(">", c)
+            r.run(c)
+    try:
+        p, e = linux.setup_linux(
+            connect_linux, [(base.connector("B"), "B")], "it1", ip,
+            params=dict(params, stealth=True, dedicated=12), log=print,
+            linux_ip_seen_by_router=base.SLIRP_HOST, router_addresses={"B": REACH["B"]})
+    except Exception as ex:   # noqa: BLE001
+        return ["dedicated setup: %s" % ex]
+    import provision
+    if e.get("group") != provision.dedicated_group(12):
+        problems.append("dedicated entry: no group: %s" % e.get("group"))
+    time.sleep(75)
+    print(agent_log(30))
+    stat = sh("curl -s --max-time 10 http://127.0.0.1/pvs/%s" % p["status_token"], check=False)
+    try:
+        if json.loads(stat).get("dedicated") != 12:
+            problems.append("status page does not say dedicated 12")
+    except ValueError:
+        problems.append("status page unreadable: %s" % stat[:200])
+    res = run_clients(e, DUSER, DPASS, only=["vision"], bulk=True)
+    if res.get("vision") != "204":
+        problems.append("the reseller's user not let in on his own server: %s" % res)
+    res = run_clients(e, USER2, PASS2, only=["vision"])
+    if res.get("vision") == "204":
+        problems.append("a shared user got in on a reseller's own server")
+    time.sleep(45)
+    print(agent_log(30))
+    # accounting starts only after the agent's RADIUS check (PAP) was accepted:
+    # the group without MS-CHAPv2 (no SSTP) still lets the agent in
+    if DUSER not in um_usage("B", DUSER):
+        problems.append("no accounting for the reseller's user (PAP refused for group pv-dedicated?)")
+    with base.connector("B")() as r:
+        blocked = r.run("/log print without-paging where message~\"%s\"" % DUSER)
+    print(blocked[-1500:])
+    return problems
 
 
 def stealth_test(params, connect_linux, ip, probe_json):

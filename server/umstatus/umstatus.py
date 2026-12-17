@@ -15,6 +15,7 @@ image is enough.
 """
 
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -273,6 +274,19 @@ def profile_info(router, prof_name, cache):
 
 
 RUNNING_STATES = ("running-active", "running")
+
+
+DEDICATED_TAG = re.compile(r"(?:^|\s)#d(\d+)(?=\s|$)")
+
+
+def user_group(comment):
+    """The group of a reseller's own server for a user the bot tagged
+    "#d<reseller id>" (None: shared servers). The same hash is next to that
+    server in the signed config (tools/release_tool/provision.py)."""
+    m = DEDICATED_TAG.search(str(comment or ""))
+    if not m:
+        return None
+    return "g" + hashlib.sha256(("pv-dedicated:%d" % int(m.group(1))).encode()).hexdigest()[:16]
 
 
 def sessions_since(router, username, start):
@@ -840,6 +854,10 @@ class Service:
                 self._refresh_later(username, rec)
             else:
                 body = self._build(username, rec)
+            group = user_group(rec.get("comment"))
+            if group:
+                # a reseller's own server: the app uses it and nothing else
+                body = dict(body, group=group)
             return 200, body
         except RouterError as e:
             log("router error: %s" % e)

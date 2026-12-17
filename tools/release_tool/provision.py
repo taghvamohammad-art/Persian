@@ -14,6 +14,7 @@ so pressing the button again after an interruption (or after the power
 cycle that device-mode needs) continues where it stopped.
 """
 
+import hashlib
 import ipaddress
 import json
 import re
@@ -518,14 +519,26 @@ def remove_linux_server(cfg, host):
     return out, len(out["linux_servers"]) != len(before)
 
 
-def add_linux_server(cfg, entry):
+def add_linux_server(cfg, entry, replace_group=False):
     """A Linux server in the app config: its own list, so app versions that
-    only know SSTP (which reads "servers") are not confused by it."""
+    only know SSTP (which reads "servers") are not confused by it.
+    replace_group: a reseller's new own server takes the place of his old
+    one (and of its extra addresses)."""
     out = dict(cfg)
     servers = [s for s in out.get("linux_servers", []) if s.get("host") != entry["host"]]
+    if replace_group and entry.get("group"):
+        gone = {s.get("name") for s in servers if s.get("group") == entry["group"] and s.get("name") != entry["name"]}
+        servers = [s for s in servers if s.get("name") not in gone and s.get("extra_of") not in gone]
     servers.append(entry)
     out["linux_servers"] = servers
     return out
+
+
+def dedicated_group(reseller_id):
+    """What the config says about a reseller's own server: a hash, not his
+    id. umstatus tells each of his users the same hash (after the password),
+    so the app knows which server is his. Must match umstatus.py."""
+    return "g" + hashlib.sha256(("pv-dedicated:%d" % int(reseller_id)).encode()).hexdigest()[:16]
 
 
 # ---- which protocols the apps are given ---------------------------------

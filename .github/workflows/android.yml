@@ -80,6 +80,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest
           if [ -n "$KEYSTORE_FILE" ]; then
             ./gradlew --no-daemon assembleRelease
           else

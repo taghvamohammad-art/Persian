@@ -1106,7 +1106,7 @@ class Window(QWidget):
         kind = msg[0]
         if kind == "login":
             _, user, pw, st = msg
-            self.set_state(user=user, **{"pass": seal(pw)})
+            self.set_state(user=user, group=(st or {}).get("group") or "", **{"pass": seal(pw)})
             self.e_pass.clear()
             self.enter(st)
         elif kind == "login_error":
@@ -1114,7 +1114,10 @@ class Window(QWidget):
                                     429: "تلاش زیاد؛ چند دقیقه بعد دوباره امتحان کنید."}
                                    .get(msg[1], "سرور در دسترس نیست. اینترنت را بررسی کنید."))
         elif kind == "status":
-            self.render_account(msg[1])
+            st = msg[1]
+            if isinstance(st, dict) and st.get("ok") and (st.get("group") or "") != self.state.get("group", ""):
+                self.set_state(group=st.get("group") or "")      # the account's own server (or none)
+            self.render_account(st)
         elif kind == "engine":
             self.on_engine(msg[1])
         elif kind == "connect_failed":
@@ -1281,6 +1284,7 @@ class Window(QWidget):
     def logout(self):
         self.disconnect_vpn()
         self.state.pop("pass", None)
+        self.state.pop("group", None)
         save_state(self.state)
         self.pages.setCurrentIndex(0)
 
@@ -1310,7 +1314,7 @@ class Window(QWidget):
             if problem is None:
                 try:
                     r = service("connect", timeout=15, envelope=raw, user=user, bypass=bypass,
-                                **{"pass": pw})
+                                group=self.state.get("group", ""), **{"pass": pw})
                     problem = None if r.get("ok") else r.get("error", "خطا")
                 except OSError as e:
                     problem = "سرویس VPN جواب نداد: %s" % e

@@ -41,3 +41,25 @@ class Stealth(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Dedicated(unittest.TestCase):
+    def test_entry_group_and_replace(self):
+        import provision
+        p = params(stealth=True, dedicated=12)
+        e = linux.server_entry("r12", "5.6.7.8", p)
+        self.assertEqual(e["group"], provision.dedicated_group(12))
+        self.assertNotEqual(provision.dedicated_group(12), provision.dedicated_group(13))
+        self.assertNotIn("12", e["group"][:3])
+        old = dict(linux.server_entry("r12-old", "1.1.1.1", p))
+        extra = dict(old, name="r12-old-2", host="1.1.1.2", extra_of="r12-old")
+        shared = linux.server_entry("de1", "9.9.9.9", params(stealth=True))
+        self.assertNotIn("group", shared)
+        cfg = {"linux_servers": [shared, old, extra]}
+        out = provision.add_linux_server(cfg, e, replace_group=True)
+        self.assertEqual([s["name"] for s in out["linux_servers"]], ["de1", "r12"])
+        kept = provision.add_linux_server(cfg, e)
+        self.assertEqual(len(kept["linux_servers"]), 4)
+        # protocol choice keeps the group
+        out = provision.apply_protocol_choice(out)
+        self.assertEqual(out["linux_servers"][1]["group"], e["group"])

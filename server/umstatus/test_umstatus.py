@@ -66,6 +66,8 @@ class FakeRouter(u.Router):
             if q.get("name") != "25g8282":
                 return []
             rec = {"name": "25g8282", "disabled": "false"}
+            if getattr(self, "comment", None):
+                rec["comment"] = self.comment
             if self.password_via == "get":
                 rec["password"] = "ab12cd"
             return [rec]
@@ -592,3 +594,15 @@ class UsageBase(unittest.TestCase):
         cfg = dict(CFG, usage_bases_file=self.path)
         self.assertIsNotNone(u.Service(FakeRouter(), cfg).bases)
         self.assertIsNone(u.Service(FakeRouter(), dict(cfg, usage_base=False)).bases)
+
+
+class DedicatedGroup(unittest.TestCase):
+    def test_group_only_for_tagged_users(self):
+        r = FakeRouter()
+        code, body = u.Service(r, CFG).handle("1.1.1.1", "25g8282", "ab12cd")
+        self.assertNotIn("group", body)
+        r.comment = "o:4 #d12"
+        code, body = u.Service(r, CFG).handle("1.1.1.1", "25g8282", "ab12cd")
+        self.assertEqual(code, 200)
+        self.assertEqual(body["group"], "g6a306d285ca949c3")     # = provision.dedicated_group(12)
+        self.assertIsNone(u.user_group("#d12x"))

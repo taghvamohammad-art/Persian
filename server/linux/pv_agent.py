@@ -215,7 +215,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise RouterError("router certificate does not match the pin")
 
 
-def users_from(router, timeout=60):
+def users_from(router, timeout=60, dedicated=None):
     """{username: password} of the users allowed right now on one router."""
     url = urllib.parse.urlsplit(router["url"])
     token = base64.b64encode(("%s:%s" % (router["user"], router["password"])).encode()).decode()
@@ -238,7 +238,7 @@ def users_from(router, timeout=60):
         finally:
             conn.close()
 
-    users = post("/user-manager/user/print", {".proplist": "name,password,disabled"})
+    users = post("/user-manager/user/print", {".proplist": "name,password,disabled,comment"})
     profiles = post("/user-manager/user-profile/print", {".proplist": "user,state"})
     # a waiting profile starts on the user's first login (our RADIUS
     # Access-Request), so a newly sold user must be let in to start it
@@ -251,15 +251,34 @@ def users_from(router, timeout=60):
             continue
         if not u.get("password"):
             continue          # the agent's router account cannot read passwords
+        if not for_this_server(u.get("comment"), dedicated):
+            continue
         allowed[name] = u["password"]
     return allowed
 
 
-def fetch_users(routers):
+# A reseller with a server of his own: the bot tags each of his users
+# "#d<reseller id>" in the User Manager comment. His server lets in only
+# them; every shared server leaves them out.
+DEDICATED_TAG = _re.compile(r"(?:^|\s)#d(\d+)(?=\s|$)")
+
+
+def dedicated_of(comment):
+    """The reseller id of a user's dedicated server, or None (shared)."""
+    m = DEDICATED_TAG.search(str(comment or ""))
+    return int(m.group(1)) if m else None
+
+
+def for_this_server(comment, dedicated):
+    """dedicated: this server's reseller id, or None for a shared server."""
+    return dedicated_of(comment) == (int(dedicated) if dedicated is not None else None)
+
+
+def fetch_users(routers, dedicated=None):
     errors = []
     for r in routers:
         try:
-            return users_from(r), r.get("name", r["url"])
+            return users_from(r, dedicated=dedicated), r.get("name", r["url"])
         except RouterError as e:
             errors.append(str(e))
     raise RouterError("; ".join(errors))
@@ -780,7 +799,7 @@ class Agent:
 
     def sync_users(self):
         try:
-            users, source = fetch_users(self.cfg["routers"])
+            users, source = fetch_users(self.cfg["routers"], self.cfg.get("dedicated"))
         except RouterError as e:
             log.warning("user list unavailable, keeping the current one: %s", e)
             if self.xray and not self.xray.alive() and os.path.exists(self.xray.config):
@@ -972,6 +991,8 @@ class Agent:
         status = {"seen_by_protocol": tried, "time": int(now), "allowed": len(self.users), "online": online, "by_protocol": by_proto,
                   "users_online": len(online), "um_source": getattr(self, "source", ""),
                   "blocked": len(self.state.get("blocked", {}))}
+        if self.cfg.get("dedicated") is not None:
+            status["dedicated"] = int(self.cfg["dedicated"])
         if self.speed:
             try:
                 status["isp"] = self.speed.round(now)

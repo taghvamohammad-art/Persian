@@ -62,6 +62,7 @@ type request struct {
 	Path     string   `json:"path"`
 	Programs []string `json:"programs"`
 	On       bool     `json:"on"`
+	Group    string   `json:"group"` // a reseller's own server (umstatus tells the app)
 }
 
 func exeDir() string {
@@ -85,10 +86,20 @@ func handle(req request) map[string]any {
 		if err != nil {
 			return map[string]any{"ok": false, "error": err.Error()}
 		}
-		if len(cfg.LinuxServers) == 0 && len(cfg.Servers) == 0 {
+		// a reseller's own server: his users use it and nothing else (no SSTP);
+		// everyone else leaves such servers out
+		own := *cfg
+		own.LinuxServers = pvcore.ServersOfGroup(cfg.LinuxServers, req.Group)
+		if req.Group != "" {
+			own.Servers = nil
+			if len(own.LinuxServers) == 0 {
+				return map[string]any{"ok": false, "error": "your server is not in the config yet"}
+			}
+		}
+		if len(own.LinuxServers) == 0 && len(own.Servers) == 0 {
 			return map[string]any{"ok": false, "error": "no servers"}
 		}
-		tunnel.Connect(cfg, req.User, req.Pass, req.Bypass)
+		tunnel.Connect(&own, req.User, req.Pass, req.Bypass)
 	case "disconnect":
 		tunnel.Disconnect()
 	case "diag":

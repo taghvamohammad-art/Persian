@@ -19,6 +19,7 @@ import secrets
 import socket
 import time
 
+import provision
 import services as sv
 from publisher import ReleaseError
 from routeros import RouterOSError, SSHRouter, q
@@ -1644,6 +1645,10 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
         }
         if awg:
             agent_cfg["awg"] = {"iface": "awg0", "static": dict(p["awg"].get("static") or {})}
+        if p.get("dedicated") is not None:
+            # only the users the bot tagged #d<reseller id>; shared servers leave them out
+            agent_cfg["dedicated"] = int(p["dedicated"])
+            log("سرور اختصاصی ریسلر کد %d: فقط یوزرهای همین ریسلر." % int(p["dedicated"]))
         h.write("/etc/pv-agent/config.json", json.dumps(agent_cfg, indent=1), "600")
         h.write("/etc/systemd/system/pv-agent.service", """[Unit]
 Description=Persian VPN agent (User Manager sync and accounting)
@@ -1689,6 +1694,9 @@ def server_entry(name, host, p, awg=True):
     """What the apps need to connect (no secrets of other users: the per-user
     parts come from each user's own username and password)."""
     entry = _server_entry(name, host, p, awg and not stealth(p))
+    if p.get("dedicated") is not None:
+        # a reseller's own server: only his users' apps use it (and only it)
+        entry["group"] = provision.dedicated_group(p["dedicated"])
     if stealth(p):
         entry["protocols"] = [x for x in entry["protocols"]
                               if x["type"] in ("vless-reality-vision", "vless-xhttp-reality")]

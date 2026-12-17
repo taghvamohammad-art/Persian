@@ -210,6 +210,11 @@ internal object BrandSession {
             brandJson.encodeToString(AccountStatus.serializer(), status)).apply()
     }
 
+    /** The group of the reseller's own server this account uses (umstatus
+     * says so after the password), or null: the shared servers and SSTP. */
+    internal fun serverGroup(prefs: SharedPreferences): String? =
+        savedStatus(prefs)?.group?.takeIf { it.isNotEmpty() }
+
     internal fun savedStatus(prefs: SharedPreferences): AccountStatus? =
         prefs.getString(PREF_LAST_STATUS, null)?.let {
             runCatching { brandJson.decodeFromString(AccountStatus.serializer(), it) }.getOrNull()
