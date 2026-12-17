@@ -289,7 +289,7 @@ class SstpVpnService : VpnService() {
         }
         if (linux.isEmpty()) {
             if (group != null) {
-                logWriter?.report("no server of this account's own group in the config")
+                // no server of this account's own group in the config (yet)
                 onLinuxTunnelLost()
                 return
             }
