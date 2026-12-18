@@ -62,6 +62,7 @@ internal const val NOTIFICATION_CERTIFICATE_ID = 4
 
 
 private const val LINUX_RETURN_EVERY_MS = 5 * 60_000L   // on SSTP: how often Linux is tried again
+private const val LINUX_FIRST_RETURN_MS = 20_000L        // SSTP first (path memory): the first look at Linux
 
 class SstpVpnService : VpnService() {
     private lateinit var prefs: SharedPreferences
@@ -278,7 +279,7 @@ class SstpVpnService : VpnService() {
      * Linux servers first (fastest working protocol, chosen automatically),
      * SSTP when none of them works.
      */
-    private fun startConnection() {
+    private fun startConnection(leftSstp: Boolean = false) {
         // a reseller's own server: his users use it and nothing else (no SSTP)
         val group = kittoku.osc.brand.BrandSession.serverGroup(prefs)
         val linux = try {
@@ -287,14 +288,27 @@ class SstpVpnService : VpnService() {
         } catch (_: Exception) {
             emptyList()
         }
-        if (linux.isEmpty()) {
-            if (group != null) {
+        // on a network where only SSTP worked last time: SSTP at once, Linux
+        // is tried again shortly after
+        val netKey = kittoku.osc.brand.NetworkPath.current(this)
+        val sstpFirst = kittoku.osc.brand.NetworkPath.sstpFirst(prefs, netKey)
+        when (kittoku.osc.brand.ConnectPlan.start(linux.size, group, sstpFirst, leftSstp)) {
+            kittoku.osc.brand.Start.NONE -> {
                 // no server of this account's own group in the config (yet)
                 onLinuxTunnelLost()
                 return
             }
-            initializeClient()
-            return
+            kittoku.osc.brand.Start.SSTP -> {
+                initializeClient()
+                return
+            }
+            kittoku.osc.brand.Start.SSTP_THEN_LINUX -> {
+                logWriter?.report("SSTP first (only SSTP worked on this network last time)")
+                initializeClient()
+                watchLinuxReturn(linux, LINUX_FIRST_RETURN_MS)
+                return
+            }
+            kittoku.osc.brand.Start.LINUX -> Unit
         }
         jobConnect?.cancel()
         jobConnect = scope.launch {
@@ -308,16 +322,20 @@ class SstpVpnService : VpnService() {
                 logWriter?.report("linux tunnel failed: $e")
                 false
             }
-            if (ok) return@launch
+            if (ok) {
+                kittoku.osc.brand.NetworkPath.remember(prefs, netKey, sstp = false)
+                return@launch
+            }
             tunnel.close()
             if (linuxTunnel === tunnel) linuxTunnel = null
             if (!isActive) return@launch
-            if (group != null) {
+            if (kittoku.osc.brand.ConnectPlan.afterLinuxFailed(group) == kittoku.osc.brand.Start.NONE) {
                 logWriter?.report("own server not reachable (no SSTP for this account)")
                 onLinuxTunnelLost()
                 return@launch
             }
             logWriter?.report("no Linux protocol works, falling back to SSTP")
+            kittoku.osc.brand.NetworkPath.remember(prefs, netKey, sstp = true)
             initializeClient()
             watchLinuxReturn(linux)
         }
@@ -329,11 +347,13 @@ class SstpVpnService : VpnService() {
      * app's own traffic is outside the tunnel) and the connection moves back
      * as soon as one works.
      */
-    private fun watchLinuxReturn(linux: List<String>) {
+    private fun watchLinuxReturn(linux: List<String>, firstAfterMs: Long = LINUX_RETURN_EVERY_MS) {
         jobLinuxReturn?.cancel()
         jobLinuxReturn = scope.launch {
+            var wait = firstAfterMs
             while (isActive) {
-                delay(LINUX_RETURN_EVERY_MS)
+                delay(wait)
+                wait = LINUX_RETURN_EVERY_MS
                 if (controller == null || linuxTunnel != null) return@launch
                 val probe = LinuxTunnel(this@SstpVpnService, prefs, linux)
                 val works = try {
@@ -354,7 +374,7 @@ class SstpVpnService : VpnService() {
                 old.handOver {
                     if (linuxTunnel == null && controller == null) {
                         startShield(quiet = true)
-                        startConnection()
+                        startConnection(leftSstp = true)
                     }
                 }
                 return@launch

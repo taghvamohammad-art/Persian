@@ -24,7 +24,6 @@ import time
 import urllib.request
 
 import services as sv
-from publisher import ReleaseError
 from routeros import RouterOSError, q
 
 STATE_FILE = "pv-setup-state.json"

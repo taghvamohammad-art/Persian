@@ -5,7 +5,6 @@ is idempotent: running a step twice leaves the router as running it once.
 """
 
 import io
-import json
 import os
 import re
 import secrets

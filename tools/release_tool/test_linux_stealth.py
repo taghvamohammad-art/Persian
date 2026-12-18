@@ -63,3 +63,32 @@ class Dedicated(unittest.TestCase):
         # protocol choice keeps the group
         out = provision.apply_protocol_choice(out)
         self.assertEqual(out["linux_servers"][1]["group"], e["group"])
+
+
+class FormParams(unittest.TestCase):
+    """The «سرور لینوکس» form, shared by the release tool and Persian Admin."""
+
+    def test_fields(self):
+        p = {"domain": "old.example.com", "domain_info": {"x": 1}, "dedicated": 7}
+        self.assertIsNone(linux.form_params(p, " A.Example.com. ", " tok ", True, "12", ["5.5.5.5"]))
+        self.assertEqual((p["domain"], p["cf_token"], p["stealth"], p["dedicated"], p["extra_ips"]),
+                         ("a.example.com", "tok", True, 12, ["5.5.5.5"]))
+        self.assertNotIn("domain_info", p)               # another domain: looked up again
+        self.assertIsNone(linux.form_params(p, "", "", False, ""))
+        self.assertNotIn("domain", p)
+        self.assertNotIn("dedicated", p)                  # shared again
+        self.assertEqual(p["extra_ips"], ["5.5.5.5"])     # not in the form: kept
+
+    def test_errors(self):
+        self.assertIn("عدد", linux.form_params({}, "", "", True, "12a"))
+        self.assertIn("دامنه", linux.form_params({}, "bad domain", "", True, ""))
+
+    def test_summary(self):
+        self.assertIn("کم‌ردپا", linux.form_summary({"stealth": True})[0])
+        lines = linux.form_summary({"stealth": False, "dedicated": 12})
+        self.assertIn("کد 12", lines[0])
+        self.assertIn("AmneziaWG", lines[1])
+
+    def test_server_name(self):
+        self.assertEqual(linux.server_name({"name": "de 1/x", "id": "r1"}), "de-1-x")
+        self.assertEqual(linux.server_name({"id": "r1"}), "r1")

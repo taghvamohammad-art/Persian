@@ -56,7 +56,6 @@ def foreground(mono=False):
     # back half of the orbit passes behind the globe; front half in front
     back = orbit_arc(math.pi, 2 * math.pi)
     front = orbit_arc(0, math.pi)
-    full = orbit_arc(0, 2 * math.pi, 120)
     n1 = orbit_point(math.radians(50))     # front, lower right
     n2 = orbit_point(math.radians(155))    # front, left
     out = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">',

@@ -1999,35 +1999,17 @@ class NewServerPage:
             return await self.app.info("خطا", "اول روتر یوزر منیجر (اصلی) را در «سرورها» تعریف کنید.")
         if tgt.get("role") != "linux":
             return await self.app.info("خطا", "نقش این سرور در «سرورها» باید «سرور لینوکس» باشد.")
-        stealth = bool(self.chk_stealth.value)
-        ded = (self.dedicated.value or "").strip()
-        if ded and not ded.isdigit():
-            return await self.app.info("خطا", "کد ریسلر باید عدد باشد (همان که بات نشان می‌دهد).")
-        ded = int(ded) if ded else None
-        what = "Xray فقط با Reality و XHTTP روی 443 (کم‌ردپا)" if stealth else "Xray، AmneziaWG"
-        if ded is not None:
-            what += "، اختصاصی ریسلر کد %d (فقط یوزرهای او، بدون SSTP برایشان)" % ded
-        if not await self.app.ask("تأیید", "روی «%s» %s و سرویس هماهنگی با یوزر منیجر نصب می‌شود.\n"
-                                           "روی %s هم دسترسی این سرور ثبت می‌شود.\nادامه؟"
-                                  % (router_label(tgt), what, "، ".join(router_label(r) for r in ums))):
-            return
-        name = re.sub(r"[^A-Za-z0-9_-]", "-", tgt.get("name") or tgt["id"])
         params = st.decrypt_blob(tgt.get("params")) or {}
-        domain = (self.domain.value or "").strip().lower().rstrip(".")
-        if domain and not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", domain):
-            return await self.app.info("خطا", "دامنه درست نیست: %s" % domain)
-        if domain != params.get("domain"):
-            params.pop("domain_info", None)
-        if domain:
-            params["domain"] = domain
-        else:
-            params.pop("domain", None)
-        params["cf_token"] = (self.cf_token.value or "").strip()
-        params["stealth"] = stealth
-        if ded is not None:
-            params["dedicated"] = ded
-        else:
-            params.pop("dedicated", None)
+        err = linux.form_params(params, self.domain.value, self.cf_token.value, self.chk_stealth.value,
+                                self.dedicated.value)
+        if err:
+            return await self.app.info("خطا", err)
+        if not await self.app.ask("تأیید", "روی «%s» نصب می‌شود:\n%s\n\nروی %s هم دسترسی این سرور ثبت می‌شود.\nادامه؟"
+                                  % (router_label(tgt), "\n".join("• " + x for x in linux.form_summary(params)),
+                                     "، ".join(router_label(r) for r in ums))):
+            return
+        name = linux.server_name(tgt)
+        domain = params.get("domain")
         replace = bool(self.chk_replace.value)
         if domain and not params["cf_token"] and not await self.app.ask(
                 "توکن Cloudflare", "توکن Cloudflare خالی است؛ رکوردهای دامنه را باید خودتان بسازید.\nادامه؟"):
@@ -2037,14 +2019,8 @@ class NewServerPage:
         def job(log, progress):
             res = linux.setup_linux(linux_connector(tgt), [(router_connector(r), r["host"]) for r in ums],
                                     name, new_ip, params=params, log=log)
-            value = linux.bot_linux_status(others + [dict(tgt, params=st.encrypt_blob(res[0]))])
-            for r in ums:
-                try:
-                    with router_connector(r)() as c:
-                        if sv.set_bot_env(c, {"LINUX_STATUS": value}, log):
-                            log("✓ بات تلگرام از این سرور خبر دارد (آنلاین‌ها).")
-                except Exception as e:
-                    log("⚠ تنظیم بات روی %s نشد: %s" % (r["host"], str(e).splitlines()[0]))
+            linux.tell_bot([(r["host"], router_connector(r)) for r in ums],
+                           linux.bot_linux_status(others + [dict(tgt, params=st.encrypt_blob(res[0]))]), log)
             return res
         p, entry = await self.app.run(self.panel, job)
         tgt["params"] = st.encrypt_blob(p)

@@ -22,7 +22,7 @@ import time
 import provision
 import services as sv
 from publisher import ReleaseError
-from routeros import RouterOSError, SSHRouter, q
+from routeros import SSHRouter, q
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT_DIR = "/opt/pv-agent"
@@ -67,6 +67,63 @@ class LinuxHost(SSHRouter):
         self.put(path, text.encode() if isinstance(text, str) else text)
         if mode:
             self.run("chmod %s %s" % (mode, path))
+
+
+# -- the «سرور لینوکس» form, the same in the release tool and Persian Admin --
+
+def server_name(target):
+    """The server's name in the config: its name with only [A-Za-z0-9_-]."""
+    return re.sub(r"[^A-Za-z0-9_-]", "-", target.get("name") or target["id"])
+
+
+def form_params(params, domain, cf_token, stealth, dedicated, extra_ips=None):
+    """Puts the form's fields into a server's params (in place).
+    Returns an error to show, or None. dedicated: the reseller code as
+    typed ("" = a shared server)."""
+    dedicated = (dedicated or "").strip()
+    if dedicated and not dedicated.isdigit():
+        return "کد ریسلر باید عدد باشد (همان که بات نشان می‌دهد)."
+    domain = (domain or "").strip().lower().rstrip(".")
+    if domain and not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", domain):
+        return "دامنه درست نیست: %s" % domain
+    if domain != params.get("domain"):
+        params.pop("domain_info", None)
+    if domain:
+        params["domain"] = domain
+    else:
+        params.pop("domain", None)
+    params["cf_token"] = (cf_token or "").strip()
+    if extra_ips is not None:
+        params["extra_ips"] = list(extra_ips)
+    params["stealth"] = bool(stealth)
+    if dedicated:
+        params["dedicated"] = int(dedicated)
+    else:
+        params.pop("dedicated", None)
+    return None
+
+
+def form_summary(params):
+    """What setting the server up installs, one line per item."""
+    lines = []
+    if params.get("dedicated") is not None:
+        lines.append("سرور اختصاصی ریسلر کد %d: فقط یوزرهای او، و آن‌ها فقط همین سرور (بدون SSTP)"
+                     % params["dedicated"])
+    lines.append("نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent" if stealth(params) else
+                 "نصب Xray (Reality، XHTTP، Hysteria2، Shadowsocks، CDN)، AmneziaWG با پورت‌های جایگزین و pv-agent")
+    return lines
+
+
+def tell_bot(connectors, value, log=print):
+    """The bot's «online users» learns about the Linux servers (LINUX_STATUS)
+    on each User Manager router: [(label, connector), ...]."""
+    for label, connect in connectors:
+        try:
+            with connect() as c:
+                if sv.set_bot_env(c, {"LINUX_STATUS": value}, log):
+                    log("✓ بات تلگرام از این سرور خبر دارد (آنلاین‌ها).")
+        except Exception as e:
+            log("⚠ تنظیم بات روی %s نشد: %s" % (label, str(e).splitlines()[0]))
 
 
 def source(name):

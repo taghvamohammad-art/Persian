@@ -1,6 +1,6 @@
 """Reference BSDIFF40 encoder (naive matching, standard format) that made
 mobile/pvcore/testdata/bsdiff.*: python bsdiff_ref.py SEED -> old, new, p."""
-import bz2, os, struct, random, sys
+import bz2, struct, random, sys
 def off(v):
     b = struct.pack("<q", abs(v)) if v >= 0 else struct.pack("<Q", (-v) | (1 << 63))
     return b

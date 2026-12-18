@@ -25,7 +25,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
@@ -1364,7 +1364,6 @@ class Window(QWidget):
     def offer_update(self, upd, required=False):
         beta = "🧪 نسخه‌ی آزمایشی (فقط برای تست)\n" if upd.get("testers") else ""
         if not upd.get("testers") and update_required(self.config.cfg, BUILD):
-            required = True
             beta = "⚠ به‌روزرسانی لازم است: این نسخه دیگر وصل نمی‌شود.\n"
         if QMessageBox.question(self, APP_NAME, "نسخه‌ی جدید برنامه آماده است (%s).\nالان به‌روز شود؟\n\n%s%s"
                                 % (upd.get("version_name", upd.get("version_code")), beta, upd.get("notes", ""))) \

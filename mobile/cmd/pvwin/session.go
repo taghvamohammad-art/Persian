@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"hash/crc32"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -371,6 +374,30 @@ func start(chosen []choice, user, pass string, bypass []string) ([]string, error
 	return names, pvcore.StartWindows(string(cj), user, pass, bypass)
 }
 
+// paths: per network, whether only SSTP worked there last time.
+var paths = pvcore.OpenPathMemory(pathsFile())
+
+func pathsFile() string {
+	dir := os.Getenv("ProgramData")
+	if dir == "" {
+		dir = `C:\ProgramData`
+	}
+	return filepath.Join(dir, "PersianVPN", "paths.json")
+}
+
+// localNet names the network this PC is on, leaving out this app's own
+// adapters and the hotspot it shares (Windows gives that 192.168.137.1).
+func localNet() string {
+	key := pvcore.LocalNetKey([]string{"persian vpn"})
+	var keep []string
+	for _, part := range strings.Split(key, ",") {
+		if part != "" && part != "192.168.137.0/24" {
+			keep = append(keep, part)
+		}
+	}
+	return strings.Join(keep, ",")
+}
+
 // sstpCheck: through Windows' own routes, which the SSTP connection owns.
 func sstpCheck() int {
 	if sstpOwn && !pvcore.SstpAlive() {
@@ -405,6 +432,7 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 	triedReturn := false
 	// after a breakdown every protocol is tried, so the fallbacks are there too
 	fullNext := false
+	leftSstp := false // just left SSTP because Linux works again
 	for {
 		select {
 		case <-stop:
@@ -416,8 +444,25 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 		up := false
 		t0 := time.Now()
 		kind := ""
-		attempts := plan(probeAll(servers, user, pass, fullNext), len(bypass) > 0)
-		if !fullNext {
+		// on a network where only SSTP worked last time, SSTP at once (Linux
+		// is tried again shortly after, below)
+		netKey := localNet()
+		sstpFirst := len(cfg.Servers) > 0 && len(servers) > 0 && !leftSstp && paths.SstpFirst(netKey, time.Now())
+		leftSstp = false
+		sstp := false
+		if sstpFirst {
+			if name, err := startSstp(cfg, user, pass); err == nil {
+				names, up, sstp = []string{name}, true, true
+				note("SSTP first (only SSTP worked on this network last time)")
+			} else {
+				lastErr = err.Error()
+			}
+		}
+		var attempts [][]choice
+		if !up {
+			attempts = plan(probeAll(servers, user, pass, fullNext), len(bypass) > 0)
+		}
+		if !up && !fullNext {
 			// the quick probe tries only some protocols: when what it found
 			// cannot be used here, every protocol of every server after it
 			attempts = append(attempts, [][]choice{nil}...)
@@ -456,14 +501,19 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 			note("start failed: %s", lastErr)
 		}
 		fullNext = !up
-		sstp := false
 		if !up && len(cfg.Servers) > 0 {
 			// the last resort: SSTP to the MikroTik (the engine's own client, then Windows')
 			if name, err := startSstp(cfg, user, pass); err == nil {
 				names, up, sstp = []string{name}, true, true
+				if len(servers) > 0 {
+					paths.Remember(netKey, true, time.Now())
+				}
 			} else {
 				lastErr = err.Error()
 			}
+		}
+		if up && !sstp {
+			paths.Remember(netKey, false, time.Now())
 		}
 		if !up {
 			s.set("retry", nil, lastErr)
@@ -494,6 +544,9 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 		if !sstp {
 			returnGap, triedReturn = 5*time.Minute, false
 		}
+		if sstpFirst && sstp {
+			returnGap = 20 * time.Second // the first look at Linux comes soon
+		}
 		onSince := time.Now()
 		failures := 0
 		back := false
@@ -511,8 +564,11 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 				}
 				if back {
 					note("Linux servers work again, leaving SSTP")
-					triedReturn = true
+					triedReturn, leftSstp = true, true
 					break
+				}
+				if returnGap < 5*time.Minute {
+					returnGap = 5 * time.Minute
 				}
 			}
 			ok := false

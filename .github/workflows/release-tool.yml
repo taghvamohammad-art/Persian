@@ -46,7 +46,7 @@ jobs:
 
       - name: Unit tests
         working-directory: tools/release_tool
-        run: python -m unittest test_backup test_provision test_backuptunnel test_settings test_mtxray test_settingsync test_toolbackup test_linux_adopt -v
+        run: python -m unittest test_backup test_provision test_backuptunnel test_settings test_mtxray test_settingsync test_toolbackup test_linux_adopt test_linux_stealth -v
 
       - name: Download RouterOS ${{ env.ROS_VERSION }}
         run: |

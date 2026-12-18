@@ -1,7 +1,6 @@
 """Generates the network background pattern (Android VectorDrawable + SVG
 preview) and the power icon, from the same geometry."""
 
-import math
 import random
 
 W, H = 360, 640
