@@ -303,7 +303,7 @@ class SstpVpnService : VpnService() {
                 return
             }
             kittoku.osc.brand.Start.SSTP_THEN_LINUX -> {
-                logWriter?.report("SSTP first (only SSTP worked on this network last time)")
+                scope.launch { logWriter?.report("SSTP first (only SSTP worked on this network last time)") }
                 initializeClient()
                 watchLinuxReturn(linux, LINUX_FIRST_RETURN_MS)
                 return
