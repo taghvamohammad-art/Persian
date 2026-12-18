@@ -606,3 +606,42 @@ class DedicatedGroup(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(body["group"], "g6a306d285ca949c3")     # = provision.dedicated_group(12)
         self.assertIsNone(u.user_group("#d12x"))
+
+
+class KeepAlive(unittest.TestCase):
+    def test_router_reuses_connections(self):
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = {"conns": 0}
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                seen["conns"] += 1
+
+            def _reply(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                if n:
+                    self.rfile.read(n)
+                body = b'[{"name":"u"}]'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            do_GET = do_POST = _reply
+
+            def log_message(self, *a):
+                pass
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            r = u.Router("http://127.0.0.1:%d/rest" % srv.server_address[1], "a", "b")
+            for _ in range(5):
+                self.assertEqual(r.get("/user-manager/user", name="u"), [{"name": "u"}])
+                r.post("/user-manager/user/monitor", {})
+            self.assertEqual(seen["conns"], 1)
+        finally:
+            srv.shutdown()

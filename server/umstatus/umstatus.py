@@ -18,6 +18,7 @@ import base64
 import hashlib
 import hmac
 import json
+import http.client
 import os
 import re
 import ssl
@@ -25,7 +26,6 @@ import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -164,24 +164,61 @@ class Router:
         self.auth = "Basic " + token
         self.timeout = timeout
         self.session_timeout = session_timeout
+        parts = urllib.parse.urlsplit(self.base)
+        self._scheme, self._netloc, self._prefix = parts.scheme, parts.netloc, parts.path
+        self._idle = []
+        self._idle_lock = threading.Lock()
+
+    # Connections are kept open and reused (keep-alive, all of these are
+    # reads): a TLS handshake for every call to the router costs its CPU and
+    # made each status slower.
+    POOL = 6
+
+    def _conn(self):
+        with self._idle_lock:
+            if self._idle:
+                return self._idle.pop(), True
+        if self._scheme == "https":
+            return http.client.HTTPSConnection(self._netloc, context=ssl.create_default_context()), False
+        return http.client.HTTPConnection(self._netloc), False
+
+    def _keep(self, conn):
+        with self._idle_lock:
+            if len(self._idle) < self.POOL:
+                self._idle.append(conn)
+                return
+        conn.close()
 
     def _req(self, method, path, query=None, body=None, timeout=None):
-        url = self.base + path
+        full = self._prefix + path
         if query:
-            url += "?" + urllib.parse.urlencode(query)
+            full += "?" + urllib.parse.urlencode(query)
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)
-        req.add_header("Authorization", self.auth)
+        headers = {"Authorization": self.auth}
         if data is not None:
-            req.add_header("Content-Type", "application/json")
-        try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
-                raw = r.read()
-        except urllib.error.HTTPError as e:
-            detail = e.read()[:300].decode("utf-8", "replace")
-            raise RouterError("HTTP %s on %s: %s" % (e.code, path, detail))
-        except Exception as e:  # network, timeout
-            raise RouterError("%s on %s: %s" % (type(e).__name__, path, e))
+            headers["Content-Type"] = "application/json"
+        t = timeout or self.timeout
+        for attempt in (0, 1):
+            conn, reused = self._conn()
+            try:
+                conn.timeout = t
+                if conn.sock is not None:
+                    conn.sock.settimeout(t)
+                conn.request(method, full, body=data, headers=headers)
+                resp = conn.getresponse()
+                raw = resp.read()
+            except Exception as e:  # network, timeout
+                conn.close()
+                if reused and attempt == 0 and not isinstance(e, TimeoutError):
+                    continue          # the router had closed the kept connection
+                raise RouterError("%s on %s: %s" % (type(e).__name__, path, e))
+            if resp.will_close:
+                conn.close()
+            else:
+                self._keep(conn)
+            break
+        if resp.status >= 400:
+            raise RouterError("HTTP %s on %s: %s" % (resp.status, path, raw[:300].decode("utf-8", "replace")))
         out = json.loads(raw.decode("utf-8")) if raw else []
         if isinstance(out, dict):
             out = [out]
