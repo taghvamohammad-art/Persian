@@ -56,6 +56,13 @@ class SignedConfig(unittest.TestCase):
     def test_secret_roundtrip(self):
         self.assertEqual(pc.unseal(pc.seal("pw-1")), "pw-1")
 
+    def test_unreadable_secret_is_empty(self):
+        # sealed by another Windows user or PC: log in again, no crash
+        from unittest import mock
+        with mock.patch.object(pc, "_dpapi", side_effect=OSError("DPAPI failed")):
+            self.assertEqual(pc.unseal("dpapi:AAAA"), "")
+        self.assertEqual(pc.unseal("plain:@@not-base64"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

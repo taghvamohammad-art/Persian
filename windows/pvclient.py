@@ -74,11 +74,18 @@ def seal(text):
 
 
 def unseal(value):
+    """The saved text, or "" when it cannot be read: DPAPI only opens it for
+    the same Windows user on the same PC (another account, a copied
+    %APPDATA%, a Windows reset or a password reset by an admin all make it
+    unreadable); then the user simply logs in again."""
     kind, _, b64 = (value or "").partition(":")
     if not b64:
         return ""
-    raw = base64.b64decode(b64)
-    return (_dpapi(raw, False) if kind == "dpapi" else raw).decode()
+    try:
+        raw = base64.b64decode(b64)
+        return (_dpapi(raw, False) if kind == "dpapi" else raw).decode()
+    except (OSError, ValueError):
+        return ""
 
 
 def load_state():
@@ -948,7 +955,13 @@ class Window(QWidget):
         self.pages.addWidget(self.login_page())
         self.pages.addWidget(self.main_page())
         if self.state.get("user") and self.state.get("pass"):
-            self.enter()
+            if self.creds()[1]:
+                self.enter()
+            else:   # the saved password cannot be read on this Windows account
+                self.state.pop("pass", None)
+                save_state(self.state)
+                self.e_user.setText(self.state.get("user", ""))
+                self.login_msg.setText("رمز ذخیره‌شده روی این ویندوز خوانده نشد؛ لطفاً دوباره وارد شوید.")
 
         self.tray = QSystemTrayIcon(self.windowIcon(), self)
         menu = QMenu()
