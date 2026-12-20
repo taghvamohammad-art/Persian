@@ -63,6 +63,7 @@ func StartWindows(choicesJSON, user, pass string, bypass []string) error {
 		return fmt.Errorf("start: %w", err)
 	}
 	xrayInst = inst
+	checkDown = -1
 	running = "pool"
 	socksAt = port
 	return nil

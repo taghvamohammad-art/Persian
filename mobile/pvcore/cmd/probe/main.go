@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"persianvpn/mobile/pvcore"
@@ -17,11 +18,22 @@ func main() {
 	timeout := flag.Int("timeout", 8000, "milliseconds")
 	pool := flag.Bool("pool", false, "also run all Xray protocols together, as the connected app does")
 	quick := flag.Bool("quick", false, "return soon after the first protocol that works, as the app's connect does")
+	conns := flag.Int("conns", 0, "make this many requests through the pool, each a new app connection, and stop")
+	kinds := flag.String("kinds", "", "with -conns: only these protocols in the pool (comma separated)")
 	flag.Parse()
 	b, err := os.ReadFile(*entry)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *conns > 0 {
+		var only []string
+		if *kinds != "" {
+			only = strings.Split(*kinds, ",")
+		}
+		ok, err := pvcore.ProbeConns(string(b), *user, *pass, only, *conns, *timeout)
+		fmt.Printf("conns: %d/%d ok %v\n", ok, *conns, err)
+		return
 	}
 	t := time.Now()
 	var res string

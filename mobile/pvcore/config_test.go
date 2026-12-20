@@ -69,6 +69,55 @@ func TestPoolConfig(t *testing.T) {
 	}
 }
 
+func TestPoolVisionOnlyFallback(t *testing.T) {
+	both := `[{"server":` + testServer + `,"kind":"vless-reality-vision"},{"server":` + testServer + `,"kind":"vless-xhttp-reality"}]`
+	cfg, err := PoolConfig(both, "25g00001", "abc123", 10808)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Outbounds []struct {
+			Tag     string `json:"tag"`
+			Network string
+			Stream  struct {
+				Network string `json:"network"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+		Routing struct {
+			Balancers []struct {
+				Selector    []string `json:"selector"`
+				FallbackTag string   `json:"fallbackTag"`
+			} `json:"balancers"`
+		} `json:"routing"`
+		Stats  map[string]any `json:"stats"`
+		Policy struct {
+			System map[string]bool `json:"system"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal([]byte(cfg), &c); err != nil {
+		t.Fatal(err)
+	}
+	tags := map[string]string{}
+	for _, o := range c.Outbounds {
+		tags[o.Tag] = o.Stream.Network
+	}
+	// XHTTP is the one used; Vision (raw TCP) only when it stops answering
+	if tags["p-0"] != "xhttp" || tags["v-0"] != "raw" && tags["v-0"] != "tcp" {
+		t.Fatalf("tags: %v", tags)
+	}
+	if b := c.Routing.Balancers[0]; b.FallbackTag != "v-0" || b.Selector[0] != "p-" {
+		t.Fatalf("balancer: %+v", b)
+	}
+	if c.Stats == nil || !c.Policy.System["statsOutboundDownlink"] {
+		t.Fatal("no outbound stats: Check cannot see the traffic")
+	}
+	// Vision alone: used as any protocol
+	cfg, err = PoolConfig(`[{"server":`+testServer+`,"kind":"vless-reality-vision"}]`, "25g00001", "abc123", 10808)
+	if err != nil || !strings.Contains(cfg, `"tag":"p-0"`) || !strings.Contains(cfg, `"fallbackTag":"p-0"`) || strings.Contains(cfg, `"v-0"`) {
+		t.Fatalf("vision alone: %v %s", err, cfg)
+	}
+}
+
 func TestAwgUAPI(t *testing.T) {
 	u, err := AwgUAPI(testServer, "25g00001", "abc123")
 	if err != nil {

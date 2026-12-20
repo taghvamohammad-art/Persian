@@ -228,6 +228,9 @@ func baseConfig(socksPort int, outs []any, rules []any, via map[string]any) map[
 	}
 	return map[string]any{
 		"log": map[string]any{"loglevel": "warning"},
+		// what the outbounds carried: Check needs no request while traffic flows
+		"stats":  map[string]any{},
+		"policy": map[string]any{"system": map[string]any{"statsOutboundDownlink": true}},
 		"inbounds": []any{map[string]any{"tag": "socks", "listen": "127.0.0.1", "port": socksPort,
 			"protocol": "socks", "settings": map[string]any{"udp": true, "auth": "noauth"},
 			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}, "routeOnly": true}}},
@@ -276,12 +279,18 @@ type poolChoice struct {
 // PoolConfig: every choice as its own outbound, the fastest working one
 // picked continuously (observatory + leastPing balancer); the first choice
 // is used until the first measurement is in.
+//
+// Reality-Vision is only the fallback when other protocols are there: it
+// opens a new TCP connection (and TLS handshake, ~2 KB sent) to the server
+// for every connection of every app, dozens a minute - upload and a pattern
+// a filter sees; XHTTP carries them all over a few reused connections. The
+// balancer moves to Vision when the others stop answering.
 func PoolConfig(choicesJSON, user, pass string, socksPort int) (string, error) {
 	var choices []poolChoice
 	if err := json.Unmarshal([]byte(choicesJSON), &choices); err != nil {
 		return "", fmt.Errorf("pool: %w", err)
 	}
-	var outs []any
+	var outs, vision []any
 	var errs []string
 	for _, c := range choices {
 		s, err := parseServer(string(c.Server))
@@ -290,23 +299,38 @@ func PoolConfig(choicesJSON, user, pass string, socksPort int) (string, error) {
 			if p, err = s.protocol(c.Kind); err == nil {
 				var out map[string]any
 				if out, err = outbound(s, p, user, pass); err == nil {
-					out["tag"] = fmt.Sprintf("p-%d", len(outs))
-					outs = append(outs, out)
+					if c.Kind == "vless-reality-vision" {
+						out["tag"] = fmt.Sprintf("v-%d", len(vision))
+						vision = append(vision, out)
+					} else {
+						out["tag"] = fmt.Sprintf("p-%d", len(outs))
+						outs = append(outs, out)
+					}
 					continue
 				}
 			}
 		}
 		errs = append(errs, c.Kind+": "+err.Error())
 	}
-	if len(outs) == 0 {
+	fallback := "p-0"
+	switch {
+	case len(outs) == 0 && len(vision) == 0:
 		return "", fmt.Errorf("pool: nothing usable (%s)", strings.Join(errs, "; "))
+	case len(outs) == 0: // Vision only: as any other protocol
+		for i, v := range vision {
+			v.(map[string]any)["tag"] = fmt.Sprintf("p-%d", i)
+		}
+		outs, vision = vision, nil
+	case len(vision) > 0:
+		fallback = "v-0"
 	}
-	cfg := baseConfig(socksPort, outs, []any{map[string]any{"network": "tcp,udp", "balancerTag": "best"}},
+	cfg := baseConfig(socksPort, append(outs, vision...), []any{map[string]any{"network": "tcp,udp", "balancerTag": "best"}},
 		map[string]any{"balancerTag": "best"})
+	// probed through XHTTP's kept connections: no new handshake each time
 	cfg["observatory"] = map[string]any{"subjectSelector": []string{"p-"}, "probeUrl": ProbeURL,
-		"probeInterval": "1m", "enableConcurrency": true}
+		"probeInterval": "2m", "enableConcurrency": true}
 	cfg["routing"].(map[string]any)["balancers"] = []any{map[string]any{"tag": "best", "selector": []string{"p-"},
-		"strategy": map[string]any{"type": "leastPing"}, "fallbackTag": "p-0"}}
+		"strategy": map[string]any{"type": "leastPing"}, "fallbackTag": fallback}}
 	b, err := json.Marshal(cfg)
 	return string(b), err
 }
@@ -365,16 +389,18 @@ func Types(serverJSON string) (string, error) {
 	return string(b), nil
 }
 
-// xhttpExtra: the traffic spread over several short-lived connections that
-// are replaced every few minutes, with random padding, instead of one long
-// heavy flow to one foreign address (a mark of a VPN server). Client side
-// only: servers and older apps are unaffected.
+// xhttpExtra: the traffic spread over a few connections that are replaced
+// every few minutes, with random padding, instead of one long heavy flow to
+// one foreign address (a mark of a VPN server) - and not a new connection
+// for every few app connections either (each one a TLS handshake: upload,
+// and a burst of short connections a filter sees). Client side only:
+// servers and older apps are unaffected.
 func xhttpExtra() map[string]any {
 	return map[string]any{
 		"xPaddingBytes": "100-1000",
 		"xmux": map[string]any{
-			"maxConcurrency":   "8-16",
-			"cMaxReuseTimes":   "32-64",
+			"maxConcurrency":   "16-32",
+			"cMaxReuseTimes":   "256-512",
 			"hMaxRequestTimes": "600-900",
 			"hMaxReusableSecs": "120-300",
 		},

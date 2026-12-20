@@ -439,6 +439,48 @@ def stealth_test(params, connect_linux, ip, probe_json):
         problems.append("quick probe: Reality not found: %s" % out[-300:])
     if took - plain > 3:
         problems.append("quick probe waited for the blocked protocol: %.1fs vs %.1fs" % (took, plain))
+    # XHTTP is the protocol the pool uses (Vision is its fallback): the quick
+    # probe must not leave it out when Vision answers first
+    if not isinstance(res.get("vless-xhttp-reality"), int) or res["vless-xhttp-reality"] < 0:
+        problems.append("quick probe left XHTTP out: %s" % out[-300:])
+    problems += footprint_test(e, path)
+    return problems
+
+
+def footprint_test(e, path, n=40):
+    """What the server sees for n app connections (browsing): new TCP
+    connections to 443 and bytes sent to it (the phone's upload). XHTTP alone,
+    the pool as the app runs it (XHTTP, Vision as fallback), and Vision alone
+    for comparison. The pool must not open a connection per app connection."""
+    with open(path, "w") as f:
+        json.dump(dict(e, host="127.0.0.1"), f)
+    sh("sudo iptables -N PVCOUNT 2>/dev/null; sudo iptables -F PVCOUNT; "
+       "sudo iptables -A PVCOUNT -p tcp --syn; sudo iptables -A PVCOUNT -p tcp; "
+       "sudo iptables -C INPUT -p tcp --dport 443 -j PVCOUNT 2>/dev/null || "
+       "sudo iptables -I INPUT 1 -p tcp --dport 443 -j PVCOUNT", check=False)
+    rows, problems = [], []
+    for label, kinds in (("XHTTP", "vless-xhttp-reality"), ("pool (app)", ""), ("Vision", "vless-reality-vision")):
+        sh("sudo iptables -Z PVCOUNT", check=False)
+        out = sh("/tmp/pvprobe -conns %d %s -entry %s -user %s -pass %s -timeout 10000 2>&1"
+                 % (n, ("-kinds " + kinds) if kinds else "", path, USER, PASS), check=False, timeout=600)
+        counts = re.findall(r"^\s*(\d+)\s+(\d+)\s", sh("sudo iptables -nvxL PVCOUNT", check=False), re.M)
+        syn = int(counts[0][0]) if counts else -1
+        up = int(counts[1][1]) if len(counts) > 1 else -1
+        ok = re.search(r"conns: (\d+)/", out)
+        rows.append((label, int(ok.group(1)) if ok else 0, syn, up))
+        print("footprint %s: %s; new connections %d, sent to the server %d bytes" % (label, out.strip(), syn, up))
+    sh("sudo iptables -D INPUT -p tcp --dport 443 -j PVCOUNT; sudo iptables -F PVCOUNT; sudo iptables -X PVCOUNT",
+       check=False)
+    print("\n| per %d app connections | worked | new TCP connections | upload (KB) | upload per request (B) |" % n)
+    print("|---|---|---|---|---|")
+    for label, ok, syn, up in rows:
+        print("| %s | %d | %d | %.1f | %d |" % (label, ok, syn, up / 1024.0, up // max(ok, 1)))
+    by = {r[0]: r for r in rows}
+    pool = by["pool (app)"]
+    if pool[1] < n * 0.9:
+        problems.append("footprint: the pool answered %d/%d" % (pool[1], n))
+    if pool[2] < 0 or pool[2] > max(8, n // 5):
+        problems.append("footprint: the pool opened %d connections for %d requests (Vision used?)" % (pool[2], n))
     return problems
 
 

@@ -18,6 +18,7 @@ import (
 	"github.com/amnezia-vpn/amneziawg-go/device"
 	"github.com/amnezia-vpn/amneziawg-go/tun"
 	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/stats"
 	"github.com/xtls/xray-core/infra/conf/serial"
 	_ "github.com/xtls/xray-core/main/distro/all"
 )
@@ -180,6 +181,7 @@ func startXrayWith(build func(port int) (string, error), kind string, tunFd, mtu
 		return fail(err)
 	}
 	xrayInst = inst
+	checkDown = -1
 	tunOn = true
 	running = kind
 	socksAt = port
@@ -276,12 +278,68 @@ func Check(timeoutMs int) int {
 		}
 		return ms
 	default:
+		// the tunnel just brought the apps' data: it works, no request needed
+		// (each one is upload, and a request every 25 s is a pattern)
+		if delivered() {
+			return 0
+		}
 		ms, err := getThrough(port, time.Duration(timeoutMs)*time.Millisecond)
 		if err != nil {
 			return -1
 		}
 		return ms
 	}
+}
+
+// CheckSkipBytes: downloaded through Xray since the last Check, so much
+// that the next Check needs no request of its own.
+const CheckSkipBytes = 256 << 10
+
+var checkDown int64 = -1 // Xray's download at the last Check; -1: none yet (guarded by mu)
+
+// xrayDownlink: what Xray's outbounds have downloaded, -1 when unknown.
+func xrayDownlink() int64 {
+	mu.Lock()
+	inst := xrayInst
+	mu.Unlock()
+	if inst == nil {
+		return -1
+	}
+	m, ok := inst.GetFeature(stats.ManagerType()).(stats.Manager)
+	if !ok || m == nil {
+		return -1
+	}
+	var sum int64
+	found := false
+	for _, tag := range outboundTags {
+		if c := m.GetCounter("outbound>>>" + tag + ">>>traffic>>>downlink"); c != nil {
+			sum += c.Value()
+			found = true
+		}
+	}
+	if !found {
+		return -1
+	}
+	return sum
+}
+
+// the tags this package gives proxy outbounds
+var outboundTags = func() []string {
+	t := []string{"proxy"}
+	for i := 0; i < 16; i++ {
+		t = append(t, fmt.Sprintf("p-%d", i), fmt.Sprintf("v-%d", i))
+	}
+	return t
+}()
+
+// delivered: at least CheckSkipBytes came through since the last call.
+func delivered() bool {
+	down := xrayDownlink()
+	mu.Lock()
+	prev := checkDown
+	checkDown = down
+	mu.Unlock()
+	return down >= 0 && prev >= 0 && down-prev >= CheckSkipBytes
 }
 
 const (
@@ -396,6 +454,49 @@ func ProbePool(serverJSON, user, pass string, timeoutMs int) string {
 	time.Sleep(5 * time.Second)
 	second, err2 := getThrough(port, timeout)
 	return fmt.Sprintf("pool: %d %v / %d %v", first, err1, second, err2)
+}
+
+// ProbeConns runs the pool of the given protocols of a server (all its Xray
+// ones when kinds is empty) and makes n requests through it, each a new
+// connection from an "app", as browsing does: how many connections and how
+// much upload that costs on the server's side (tests). Returns the number of
+// requests that worked.
+func ProbeConns(serverJSON, user, pass string, kinds []string, n, timeoutMs int) (int, error) {
+	s, err := parseServer(serverJSON)
+	if err != nil {
+		return 0, err
+	}
+	want := map[string]bool{}
+	for _, k := range kinds {
+		want[k] = true
+	}
+	var choices []map[string]any
+	for _, p := range s.Protocols {
+		if p.Type != "amneziawg" && p.Type != "vless-dns" && (len(want) == 0 || want[p.Type]) {
+			choices = append(choices, map[string]any{"server": json.RawMessage(serverJSON), "kind": p.Type})
+		}
+	}
+	cj, _ := json.Marshal(choices)
+	port, err := freePort()
+	if err != nil {
+		return 0, err
+	}
+	cfg, err := PoolConfig(string(cj), user, pass, port)
+	if err != nil {
+		return 0, err
+	}
+	inst, err := startXrayInstance(cfg)
+	if err != nil {
+		return 0, err
+	}
+	defer inst.Close()
+	ok := 0
+	for i := 0; i < n; i++ {
+		if _, err := getThrough(port, time.Duration(timeoutMs)*time.Millisecond); err == nil {
+			ok++
+		}
+	}
+	return ok, nil
 }
 
 // nullTun is a TUN that carries nothing: enough to see whether the
@@ -691,6 +792,11 @@ func inetChecksum(b []byte) uint16 {
 // every connect that slow.
 var ProbeGrace = 600 * time.Millisecond
 
+// XhttpWait: when Reality-Vision works first, how long XHTTP (Reality) still
+// gets: the pool uses Vision only as a fallback (PoolConfig), and XHTTP
+// usually answers a round trip later.
+var XhttpWait = 1500 * time.Millisecond
+
 // Probe tries every protocol of a server at once and returns JSON
 // {"<type>": milliseconds or -1, ...}; "errors" holds the reasons. It
 // returns ProbeGrace after the first protocol that works; the ones still
@@ -719,8 +825,18 @@ func probe(serverJSON, user, pass string, timeoutMs int, graceFor time.Duration)
 	anyOK := false
 	tunnel := make(chan struct{})
 	hasTunnel := false
-	finished := make(chan bool, len(s.Protocols)) // one per fast protocol: whether it works
+	type result struct {
+		kind  string
+		works bool
+	}
+	finished := make(chan result, len(s.Protocols)) // one per fast protocol
 	fast := 0
+	hasXhttp := false
+	for _, p := range s.Protocols {
+		if p.Type == "vless-xhttp-reality" {
+			hasXhttp = true
+		}
+	}
 	for _, p := range s.Protocols {
 		kind := p.Type
 		slow := kind == "vless-dns" // the DNS tunnel is the last resort and slow to answer
@@ -734,7 +850,7 @@ func probe(serverJSON, user, pass string, timeoutMs int, graceFor time.Duration)
 			if slow {
 				defer close(tunnel)
 			} else {
-				defer func() { finished <- ok }()
+				defer func() { finished <- result{kind, ok} }()
 			}
 			var ms int
 			var err error
@@ -759,12 +875,17 @@ func probe(serverJSON, user, pass string, timeoutMs int, graceFor time.Duration)
 		}()
 	}
 	var grace <-chan time.Time
+	waitXhttp := false
 	for left := fast; left > 0; {
 		select {
-		case works := <-finished:
+		case r := <-finished:
 			left--
-			if works && grace == nil && graceFor > 0 {
-				grace = time.After(graceFor)
+			switch {
+			case !r.works || graceFor <= 0:
+			case grace == nil && r.kind == "vless-reality-vision" && hasXhttp:
+				grace, waitXhttp = time.After(max(graceFor, XhttpWait)), true
+			case grace == nil, waitXhttp && r.kind == "vless-xhttp-reality":
+				grace, waitXhttp = time.After(graceFor), false
 			}
 			continue
 		case <-grace:
