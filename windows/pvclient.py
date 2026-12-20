@@ -220,7 +220,8 @@ def https(url, pins, body=None, any_cert=False, timeout=15):
 
 
 def account_status(cfg, user, password):
-    body = json.dumps({"username": user, "password": password}).encode()
+    # app and build: shown to the admin in the bot
+    body = json.dumps({"username": user, "password": password, "app": "windows", "build": BUILD}).encode()
     last = None
     for url in cfg.get("status_urls", []):
         try:

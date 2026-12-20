@@ -61,6 +61,9 @@ internal object StatusClient {
         val body = buildJsonObject {
             put("username", username)
             put("password", password)
+            // shown to the admin in the bot (which build each user runs)
+            put("app", "android")
+            put("build", kittoku.osc.BuildConfig.VERSION_CODE)
         }.toString().toByteArray(Charsets.UTF_8)
 
         var result: StatusResult = StatusResult.Unreachable

@@ -262,7 +262,9 @@ def session_delete_test(name):
             print(">", c)
             r.run(c)
 
-    def login(use=0):
+    def login(use=0, every="0.005"):
+        """Logs in as volt, pings the router `use` times through the tunnel.
+        Returns (logged in, replies, tunnel still up at the end)."""
         p = subprocess.Popen(
             ["sudo", "sstpc", "--cert-warn", "--log-stderr", "--log-level", "2", "--user", "volt",
              "--password", "volt12345", "127.0.0.1:%d" % VM[name]["sstp"], "require-mschap-v2", "noauth",
@@ -278,17 +280,23 @@ def session_delete_test(name):
                 break
             if p.poll() is not None:
                 break
+        replies, up = 0, False
         if iface and use:
-            out = subprocess.run(["sudo", "ping", "-q", "-I", iface, "-s", "1400", "-i", "0.005", "-c", str(use),
-                                  "-W", "1", "10.10.10.1"], capture_output=True, text=True, timeout=300).stdout
+            out = subprocess.run(["sudo", "ping", "-q", "-I", iface, "-s", "1400", "-i", every, "-c", str(use),
+                                  "-W", "1", "10.10.10.1"], capture_output=True, text=True, timeout=600).stdout
             print(out.strip().splitlines()[-2:] if out.strip() else "no ping output")
+            m = re.search(r"(\d+) received", out)
+            replies = int(m.group(1)) if m else 0
+        if iface:
+            up = iface in subprocess.run(["ip", "-4", "addr"], capture_output=True, text=True).stdout
         subprocess.run(["sudo", "pkill", "-f", "sstpc.*volt"], check=False)
         try:
             p.wait(timeout=10)
         except subprocess.TimeoutExpired:
             pass
         time.sleep(5)      # accounting stop reaches User Manager
-        return iface is not None
+        print("login: %s, replies %d, tunnel up at the end: %s" % (iface is not None, replies, up))
+        return iface is not None, replies, up
 
     def look(r, label):
         print("--", label)
@@ -296,29 +304,36 @@ def session_delete_test(name):
         print(r.run('/user-manager user-profile print detail where user="volt"')[-800:])
         print(r.run('/user-manager user monitor [find name="volt"] once')[-800:])
 
+    # over the limit, then 80 s of traffic (past an interim update, 1 min):
+    # does User Manager cut him? Then the same without his sessions.
+    slow = 1600                                        # 80 s at 20 per second, ~2.2 MB each way
     try:
         first = login(use=2000)            # ~2.8 MB each way: over the limit
         with connector(name)() as r:
             look(r, "after using more than 2 MB")
-        second = login()
+        second = login(use=slow, every="0.05")
         with connector(name)() as r:
-            look(r, "after the second login")
+            look(r, "after a second session over the limit")
             r.run('/user-manager session remove [find where user="volt"]')
             look(r, "sessions removed")
-        third = login()
+        third = login(use=slow, every="0.05")
         with connector(name)() as r:
-            look(r, "after the login without sessions")
+            look(r, "after a session without the old sessions")
     except Exception as e:   # noqa: BLE001 - an experiment: report, do not fail the run
         print("SESSION-DELETE: error %s" % e)
         return
-    if not first:
+    cut2 = second[0] and (not second[2] or second[1] < slow * 0.8)
+    cut3 = third[0] and (not third[2] or third[1] < slow * 0.8)
+    if not first[0]:
         verdict = "inconclusive (first login failed)"
-    elif second:
-        verdict = "inconclusive (the limit did not stop the second login)"
-    elif third:
-        verdict = "UNSAFE (without its sessions the user got in again)"
+    elif not second[0]:
+        verdict = "refused at login; without sessions: %s" % ("refused too: safe" if not third[0] else "LET IN: UNSAFE")
+    elif not cut2:
+        verdict = "inconclusive (over the limit, the second session was not cut either)"
+    elif cut3:
+        verdict = "safe (cut over the limit, also without the old sessions)"
     else:
-        verdict = "safe (still refused without its sessions)"
+        verdict = "UNSAFE (cut over the limit, but not once the old sessions were removed)"
     print("SESSION-DELETE: %s" % verdict)
 
 

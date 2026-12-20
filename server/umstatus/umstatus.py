@@ -54,6 +54,11 @@ DEFAULTS = {
     # sessions on every request; false = always the sessions
     "usage_base": True,
     "usage_bases_file": "/app/usage_bases.json",
+    # each user's app and its build, as the app last said (shown by the bot)
+    "app_versions_file": "/app/app_versions.json",
+    # who may read /v1/internal (the versions and the usage bases): the bot's
+    # container address only; never anything from outside the router
+    "internal_clients": ["172.17.0.3"],
     "app_config_file": "/app/app_config.signed.json",
     "app_apk_file": "/app/app.apk",
     # public half of the owner's config-signing key; enables /v1/publish
@@ -337,6 +342,62 @@ def sessions_since(router, username, start):
     return down, up
 
 
+APPS = ("android", "windows")
+
+
+class AppVersions:
+    """Per user: the app and build that last asked for the account status
+    ({"app": "android", "build": 123, "at": unix seconds}). Kept in a file;
+    written when something changed or at most every few minutes."""
+
+    def __init__(self, path, every=300):
+        self.path = path
+        self.every = every
+        self.lock = threading.Lock()
+        self.data = None
+        self.saved = 0.0
+        self.dirty = False
+
+    def _load(self):
+        if self.data is None:
+            try:
+                with open(self.path) as f:
+                    self.data = json.load(f)
+                if not isinstance(self.data, dict):
+                    self.data = {}
+            except (OSError, ValueError):
+                self.data = {}
+        return self.data
+
+    def note(self, username, app, build, now=None):
+        if app not in APPS or not isinstance(build, int) or isinstance(build, bool) or not 0 <= build < 10 ** 7:
+            return
+        now = time.time() if now is None else now
+        user = username.lower()
+        with self.lock:
+            data = self._load()
+            old = data.get(user) or {}
+            changed = old.get("app") != app or old.get("build") != build
+            data[user] = {"app": app, "build": build, "at": int(now)}
+            self.dirty = True
+            if changed or now - self.saved >= self.every:
+                self._save(now)
+
+    def _save(self, now):
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(self.data, f)
+            os.replace(tmp, self.path)
+            self.saved, self.dirty = now, False
+        except OSError as e:
+            log("app versions file: %s" % e)
+
+    def all(self):
+        with self.lock:
+            return dict(self._load())
+
+
 class UsageBases:
     """Per user: the router's lifetime totals (download, upload) at the start
     of the profile now running, for the key "profile|end-time" of that
@@ -366,6 +427,12 @@ class UsageBases:
         if isinstance(b, dict) and b.get("key") == key:
             return int(b.get("down", 0)), int(b.get("up", 0))
         return None
+
+    def keys(self):
+        """{user: key}: the users whose base is kept (the bot's cleanup may
+        then remove the sessions of their running profile)."""
+        with self.lock:
+            return {u: b.get("key") for u, b in self._load().items() if isinstance(b, dict)}
 
     def put(self, username, key, down, up):
         with self.lock:
@@ -818,6 +885,7 @@ class Service:
         self.pcache, self.pcache_at = {}, 0.0
         self.clock_offset, self.clock_at = None, 0.0
         self.bases = UsageBases(cfg["usage_bases_file"]) if cfg.get("usage_base", True) else None
+        self.versions = AppVersions(cfg.get("app_versions_file") or DEFAULTS["app_versions_file"])
 
     def _router_now(self):
         """The router's time without asking it every time (offset kept)."""
@@ -857,7 +925,20 @@ class Service:
                     self.refreshing.discard(username)
         threading.Thread(target=run, daemon=True).start()
 
-    def handle(self, ip, username, password):
+    def internal(self):
+        """For the bot (/v1/internal): the users' apps, the published builds,
+        and which users' usage bases are kept."""
+        pub = self.publisher._current() or {}
+        latest = {}
+        for app, field in (("android", "app_update"), ("windows", "windows_update")):
+            try:
+                latest[app] = int((pub.get(field) or {}).get("version_code") or 0) or None
+            except (TypeError, ValueError):
+                latest[app] = None
+        return {"ok": True, "versions": self.versions.all(), "latest": latest,
+                "bases": self.bases.keys() if self.bases else {}}
+
+    def handle(self, ip, username, password, app=None, build=None):
         """Returns (http_status, body_dict)."""
         if (not isinstance(username, str) or not isinstance(password, str)
                 or not USERNAME_RE.fullmatch(username) or len(password) > 128):
@@ -878,6 +959,8 @@ class Service:
                 self.limiter.fail(ip, username)
                 return 401, {"ok": False, "error": "invalid_credentials"}
             self.limiter.ok(ip)
+            if app is not None:
+                self.versions.note(username, app, build)
 
             now_m = time.monotonic()
             with self.cache_lock:
@@ -973,6 +1056,10 @@ def make_handler(service):
         def do_GET(self):
             if self.path == "/health":
                 return self._send(200, {"ok": True})
+            if self.path == "/v1/internal":
+                if self.client_address[0] not in service.cfg.get("internal_clients", DEFAULTS["internal_clients"]):
+                    return self._send(404, {"ok": False, "error": "not_found"})
+                return self._send(200, service.internal())
             if self.path == "/v1/config":
                 # Signed by the owner's offline key; the app verifies it,
                 # so this file is served as-is.
@@ -1062,7 +1149,7 @@ def make_handler(service):
                 user, pw = req.get("username"), req.get("password")
             except Exception:
                 return self._send(400, {"ok": False, "error": "bad_request"})
-            code, body = service.handle(self.client_address[0], user, pw)
+            code, body = service.handle(self.client_address[0], user, pw, req.get("app"), req.get("build"))
             if code != 200:
                 log("%s %s -> %s" % (self.client_address[0],
                                      user if isinstance(user, str) else "?", code))

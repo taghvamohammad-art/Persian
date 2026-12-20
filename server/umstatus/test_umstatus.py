@@ -608,6 +608,30 @@ class DedicatedGroup(unittest.TestCase):
         self.assertIsNone(u.user_group("#d12x"))
 
 
+class AppVersionsTest(unittest.TestCase):
+    def test_noted_on_a_good_login_only(self):
+        import tempfile
+        cfg = dict(CFG, app_versions_file=tempfile.mktemp(), usage_bases_file=tempfile.mktemp())
+        svc = u.Service(FakeRouter(), cfg)
+        svc.handle("1.1.1.1", "25g8282", "wrong", "android", 120)
+        self.assertEqual(svc.versions.all(), {})
+        code, _ = svc.handle("1.1.1.1", "25g8282", "ab12cd", "android", 120)
+        self.assertEqual(code, 200)
+        v = svc.versions.all()["25g8282"]
+        self.assertEqual((v["app"], v["build"]), ("android", 120))
+        # nonsense is not kept; an old app (no fields) changes nothing
+        svc.handle("1.1.1.1", "25g8282", "ab12cd", "ios<script>", 5)
+        svc.handle("1.1.1.1", "25g8282", "ab12cd", "windows", "99")
+        svc.handle("1.1.1.1", "25g8282", "ab12cd")
+        self.assertEqual(svc.versions.all()["25g8282"]["build"], 120)
+        # kept in the file
+        self.assertEqual(u.AppVersions(cfg["app_versions_file"]).all()["25g8282"]["app"], "android")
+        body = svc.internal()
+        self.assertEqual(body["versions"]["25g8282"]["build"], 120)
+        self.assertIn("android", body["latest"])
+        self.assertIsInstance(body["bases"], dict)
+
+
 class KeepAlive(unittest.TestCase):
     def test_router_reuses_connections(self):
         import threading
