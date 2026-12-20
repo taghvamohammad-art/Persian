@@ -411,6 +411,12 @@ SS_SAMPLE = """0      0      203.0.113.5:443     5.200.1.10:51234
 	 cubic wscale:8,7 rto:320 rtt:110.5/20.1 mss:1388 cwnd:10 bytes_sent:900000 bytes_acked:850000 segs_out:700 data_segs_out:650 send 1.0Mbps delivery_rate 4.2Mbps retrans:0/13 rcv_space:14600
 0      0      [::ffff:203.0.113.5]:443     [::ffff:5.200.1.11]:40000
 	 cubic rtt:95/10 bytes_acked:300000 data_segs_out:250 delivery_rate 812Kbps app_limited retrans:0/2
+0      0      203.0.113.5:443     5.200.1.12:50000
+	 cubic rtt:100/10 bytes_acked:700000 data_segs_out:600 delivery_rate 4.2Mbps retrans:0/1
+0      0      203.0.113.5:443     5.200.1.13:50001
+	 cubic rtt:100/10 bytes_acked:700000 data_segs_out:600 delivery_rate 4.2Mbps retrans:0/1
+0      0      203.0.113.5:443     5.200.1.14:50002
+	 cubic rtt:100/10 busy:1000ms rwnd_limited:800ms(80.0%) bytes_acked:700000 data_segs_out:600 delivery_rate 150Kbps
 0      0      203.0.113.5:443     8.8.8.8:1234
 	 cubic rtt:5/1 bytes_acked:9000000 data_segs_out:7000 delivery_rate 90Mbps
 """
@@ -424,7 +430,9 @@ class SpeedTests(unittest.TestCase):
 
     def test_parse_ss(self):
         c = pa.parse_ss(SS_SAMPLE)
-        self.assertEqual([x["ip"] for x in c], ["5.200.1.10", "5.200.1.11", "8.8.8.8"])
+        self.assertEqual([x["ip"] for x in c], ["5.200.1.10", "5.200.1.11", "5.200.1.12", "5.200.1.13",
+                                                "5.200.1.14", "8.8.8.8"])
+        self.assertAlmostEqual(c[4]["rwnd_pct"], 80.0)
         self.assertAlmostEqual(c[0]["rate"], 4200)
         self.assertEqual(c[0]["retrans"], 13)
         self.assertEqual(c[0]["acked"], 850000)
@@ -448,7 +456,7 @@ class SpeedTests(unittest.TestCase):
             for k in range(4):
                 out = w.round(t + h * 3600 + k * 60, background=False)
         mci = out["همراه اول"]
-        self.assertEqual(mci["conns"], 2)
+        self.assertEqual(mci["conns"], 5)
         self.assertIsNone(mci["slow_since"])
         self.assertEqual(mci["base_kbps"], 4200)
         # throttled: everyone of the operator at 300 kbps for ten minutes
@@ -464,3 +472,25 @@ class SpeedTests(unittest.TestCase):
             out = w.round(t2 + k * 60, background=False)
         self.assertIsNone(out["همراه اول"]["slow_since"])
         self.assertNotIn("8.8.8.8", json.dumps(out))        # not an Iranian operator: not counted
+
+    def test_one_slow_phone_is_not_the_operator(self):
+        """One user of the operator, slow (weak signal), at night: no alert.
+        A phone that cannot take more (receive window) is not counted at all."""
+        one = """0      0      203.0.113.5:443     5.200.1.10:51234
+	 cubic rtt:110/20 bytes_acked:850000 data_segs_out:650 delivery_rate %s retrans:0/13
+0      0      203.0.113.5:443     5.200.1.14:50002
+	 cubic rtt:100/10 busy:1000ms rwnd_limited:800ms(80.0%%) bytes_acked:700000 data_segs_out:600 delivery_rate 100Kbps
+"""
+        rate = {"v": "4.2Mbps"}
+        state = {}
+        w = pa.SpeedWatch(isps=self.isps(), run=lambda: one % rate["v"], state=state)
+        t = 1_000_000.0
+        for h in range(5):
+            for k in range(4):
+                out = w.round(t + h * 3600 + k * 60, background=False)
+        self.assertEqual(out["همراه اول"]["base_kbps"], 4200)       # the rwnd-limited phone left out
+        rate["v"] = "200Kbps"
+        for k in range(12):
+            out = w.round(t + 6 * 3600 + k * 60, background=False)
+        self.assertLess(out["همراه اول"]["kbps"], 1050)              # shown as it is
+        self.assertIsNone(out["همراه اول"]["slow_since"])            # but one user: no alert

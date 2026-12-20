@@ -537,6 +537,10 @@ SPEED_HISTORY = 24 * 3600          # the normal speed of an operator: the last d
 SPEED_MIN_BYTES = 200_000          # a connection that carried something
 SLOW_RATIO, BACK_RATIO = 0.25, 0.5 # below a quarter of normal: slow; back above half: normal
 SLOW_FLOOR_KBPS = 300              # without a normal yet: this slow is slow anyway
+SLOW_MIN_USERS = 3                 # slow only when this many users of the operator were measured (one
+                                   # phone with a weak signal is not the operator)
+RWND_LIMITED_PCT = 50              # waiting on the phone (receive window) this much of the time: the
+                                   # phone or its app is slow, not the operator
 
 
 def _rate_kbps(text):
@@ -587,6 +591,11 @@ def parse_ss(text):
                 cur["rate"] = _rate_kbps(info[i + 1])
             elif tok == "app_limited":
                 cur["app_limited"] = True
+            elif tok.startswith("rwnd_limited:") and "(" in tok:
+                try:
+                    cur["rwnd_pct"] = float(tok.split("(", 1)[1].rstrip(")%"))
+                except ValueError:
+                    pass
     return out
 
 
@@ -704,13 +713,14 @@ class SpeedWatch:
         out = {}
         for name in set(groups) | set(self.samples):
             cs = groups.get(name, [])
-            busy = [c["rate"] for c in cs if c.get("rate") and c.get("acked", 0) >= SPEED_MIN_BYTES
-                    and not c.get("app_limited")]
+            measured = [c for c in cs if c.get("rate") and c.get("acked", 0) >= SPEED_MIN_BYTES
+                        and not c.get("app_limited") and c.get("rwnd_pct", 0) < RWND_LIMITED_PCT]
+            busy = [c["rate"] for c in measured]
             segs = sum(c.get("segs", 0) for c in cs)
             retr = sum(c.get("retrans", 0) for c in cs)
             samples = [x for x in self.samples.get(name, []) if now - x[0] < SPEED_WINDOW]
             if busy:
-                samples.append((now, _median(busy), len(busy)))
+                samples.append((now, _median(busy), len(busy), sorted({c["ip"] for c in measured})))
             self.samples[name] = samples
             if not cs and not samples:
                 continue
@@ -731,7 +741,8 @@ class SpeedWatch:
             if cur is not None and len(samples) >= 5:
                 limit = base * SLOW_RATIO if base and base >= 4 * SLOW_FLOOR_KBPS else SLOW_FLOOR_KBPS
                 back = base * BACK_RATIO if base and base >= 4 * SLOW_FLOOR_KBPS else 2 * SLOW_FLOOR_KBPS
-                if slow is None and cur < limit:
+                users = len({ip for x in samples for ip in (x[3] if len(x) > 3 else ())})
+                if slow is None and cur < limit and users >= SLOW_MIN_USERS:
                     slow = status[name] = int(now)
                     log.warning("speed: %s slow (%d kbps, normal %s)", name, cur, base and int(base))
                 elif slow is not None and cur >= back:
