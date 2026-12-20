@@ -241,6 +241,85 @@ def build_main():
             r.run(c)
     sstp_refused("A", "ded01", "ded12345")
     sstp_login("A")          # everyone else: unchanged
+    session_delete_test("A")
+
+
+def session_delete_test(name):
+    """Does User Manager need a user's sessions to keep its volume limit?
+    A user with a 2 MB profile uses more than that over SSTP; then a login
+    must be refused; then his sessions are removed and he logs in again.
+    Refused again: the used volume lives in the user-profile and removing the
+    current profile's sessions is safe (the bot's cleanup may do it).
+    Accepted: removing them gives volume away. Prints SESSION-DELETE: ...;
+    only reports (an experiment), the bot reads the answer from this test."""
+    step("User Manager without sessions: is the volume limit kept?")
+    with connector(name)() as r:
+        for c in ["/user-manager limitation add name=2M transfer-limit=2097152",
+                  "/user-manager profile add name=1d-2M validity=1d",
+                  "/user-manager profile-limitation add profile=1d-2M limitation=2M",
+                  "/user-manager user add name=volt password=volt12345 shared-users=1",
+                  "/user-manager user-profile add user=volt profile=1d-2M"]:
+            print(">", c)
+            r.run(c)
+
+    def login(use=0):
+        p = subprocess.Popen(
+            ["sudo", "sstpc", "--cert-warn", "--log-stderr", "--log-level", "2", "--user", "volt",
+             "--password", "volt12345", "127.0.0.1:%d" % VM[name]["sstp"], "require-mschap-v2", "noauth",
+             "nodefaultroute", "nodetach", "noipdefault"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        iface = None
+        for _ in range(20):
+            time.sleep(1)
+            m = re.search(r"\d+: (ppp\d+):.*\n(?:.*\n)*?\s+inet 10\.10\.10\.",
+                          subprocess.run(["ip", "-4", "addr"], capture_output=True, text=True).stdout)
+            if m:
+                iface = m.group(1)
+                break
+            if p.poll() is not None:
+                break
+        if iface and use:
+            out = subprocess.run(["sudo", "ping", "-q", "-I", iface, "-s", "1400", "-i", "0.005", "-c", str(use),
+                                  "-W", "1", "10.10.10.1"], capture_output=True, text=True, timeout=300).stdout
+            print(out.strip().splitlines()[-2:] if out.strip() else "no ping output")
+        subprocess.run(["sudo", "pkill", "-f", "sstpc.*volt"], check=False)
+        try:
+            p.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(5)      # accounting stop reaches User Manager
+        return iface is not None
+
+    def look(r, label):
+        print("--", label)
+        print(r.run('/user-manager session print detail where user="volt"')[-1500:])
+        print(r.run('/user-manager user-profile print detail where user="volt"')[-800:])
+        print(r.run('/user-manager user monitor [find name="volt"] once')[-800:])
+
+    try:
+        first = login(use=2000)            # ~2.8 MB each way: over the limit
+        with connector(name)() as r:
+            look(r, "after using more than 2 MB")
+        second = login()
+        with connector(name)() as r:
+            look(r, "after the second login")
+            r.run('/user-manager session remove [find where user="volt"]')
+            look(r, "sessions removed")
+        third = login()
+        with connector(name)() as r:
+            look(r, "after the login without sessions")
+    except Exception as e:   # noqa: BLE001 - an experiment: report, do not fail the run
+        print("SESSION-DELETE: error %s" % e)
+        return
+    if not first:
+        verdict = "inconclusive (first login failed)"
+    elif second:
+        verdict = "inconclusive (the limit did not stop the second login)"
+    elif third:
+        verdict = "UNSAFE (without its sessions the user got in again)"
+    else:
+        verdict = "safe (still refused without its sessions)"
+    print("SESSION-DELETE: %s" % verdict)
 
 
 # ---------------------------------------------------------------- SSTP login from the host (real auth)
