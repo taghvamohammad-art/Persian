@@ -1046,6 +1046,8 @@ def user_check(h, p, username, client_ip="", seconds=25, log=print):
     import ipaddress
     out = []
     user = username.strip().lower()
+    if stealth(p):
+        return _stealth_user_check(h, user, client_ip, seconds, log)
     # as pvcreds.awg_address (that file is not a module in the packaged tool)
     net = ipaddress.ip_network("10.64.0.0/10")
     h_ = int.from_bytes(hashlib.sha256(b"pv-awg-ip\n" + user.encode()).digest()[:4], "big")
@@ -1104,6 +1106,53 @@ def user_check(h, p, username, client_ip="", seconds=25, log=print):
                 len(pk), "، ".join(map(str, ports)),
                 "، ".join("%s ×%d" % kv for kv in sorted(by.items(), key=lambda x: -x[1])[:6])))
             out += ["    " + l[:160] for l in pk[:8]]
+    return out
+
+
+def _agent_view(h, user):
+    """What pv-agent says about one user: lines of text."""
+    st = h.run("cat /var/lib/pv-agent/state.json 2>/dev/null || echo {}")
+    try:
+        state = json.loads(st or "{}")
+    except ValueError:
+        state = {}
+    out = []
+    if user in (state.get("blocked") or {}):
+        out.append("✗ pv-agent این کاربر را موقتاً کنار گذاشته (یوزر منیجر اتصالش را رد کرد)")
+    seen = [k.split("|", 1)[1] for k in (state.get("seen") or {}) if k.split("|", 1)[0] == user]
+    out.append("  دیده‌شده در ۳ دقیقه‌ی اخیر روی: %s" % ("، ".join(seen) or "هیچ پروتکلی"))
+    return out
+
+
+def _stealth_user_check(h, user, client_ip="", seconds=25, log=print):
+    """user_check on a low-footprint server: no AmneziaWG or UDP there, so
+    what counts is new TCP connections reaching port 443 (only incoming ones:
+    the users' own traffic leaving the server to sites on 443 is not theirs)."""
+    out = ["کاربر %s — سرور کم‌ردپا (فقط Reality و XHTTP روی 443؛ AmneziaWG و UDP ندارد)" % user]
+    out += _agent_view(h, user)
+    if not seconds:
+        return out
+    if not h.run("command -v tcpdump || true").strip():
+        log("نصب tcpdump…")
+        h.run("DEBIAN_FRONTEND=noninteractive apt-get install -y -q tcpdump >/dev/null 2>&1 || true",
+              timeout=300, check=False)
+    flt = "tcp dst port 443 and (tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn"
+    if client_ip.strip():
+        flt += " and src host %s" % client_ip.strip()
+    log("گوش دادن %d ثانیه: حالا روی گوشی VPN را قطع و وصل کنید…" % seconds)
+    cap = h.run("timeout %d tcpdump -n -l -Q in -i any -c 200 '%s' 2>/dev/null || true" % (seconds, flt),
+                timeout=seconds + 30, check=False)
+    pk = [l for l in cap.splitlines() if " IP " in l or " IP6 " in l]
+    by = {}
+    for l in pk:
+        src = l.split(" IP ")[-1].split(" > ")[0].rsplit(".", 1)[0] if " IP " in l else "?"
+        by[src] = by.get(src, 0) + 1
+    if not pk:
+        out.append("✗ در %d ثانیه هیچ اتصال تازه‌ای %sبه پورت 443 نرسید: شبکه‌ی گوشی آن را می‌اندازد"
+                   % (seconds, ("از %s " % client_ip.strip()) if client_ip.strip() else ""))
+    else:
+        out.append("✓ %d اتصال تازه به 443 رسید: %s" % (
+            len(pk), "، ".join("%s ×%d" % kv for kv in sorted(by.items(), key=lambda x: -x[1])[:6])))
     return out
 
 

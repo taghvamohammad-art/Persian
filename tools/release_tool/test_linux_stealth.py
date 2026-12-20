@@ -92,3 +92,38 @@ class FormParams(unittest.TestCase):
     def test_server_name(self):
         self.assertEqual(linux.server_name({"name": "de 1/x", "id": "r1"}), "de-1-x")
         self.assertEqual(linux.server_name({"id": "r1"}), "r1")
+
+
+class StealthUserCheck(unittest.TestCase):
+    """«بررسی کاربر» on a low-footprint server: TCP 443, no AmneziaWG/UDP."""
+
+    class Host:
+        def __init__(self, cap):
+            self.cap, self.cmds = cap, []
+
+        def run(self, cmd, timeout=None, check=True):
+            self.cmds.append(cmd)
+            if "state.json" in cmd:
+                return '{"seen": {"u1|vless-xhttp": 1}}'
+            if cmd.startswith("command -v"):
+                return "/usr/bin/tcpdump"
+            if "tcpdump" in cmd:
+                return self.cap
+            return ""
+
+    def test_connections_reach_443(self):
+        h = self.Host("15:40:49.98 eth0 In  IP 5.1.2.3.40000 > 94.158.245.94.443: Flags [S], length 0\n" * 3)
+        out = linux.user_check(h, {"stealth": True, "awg": {"port": 24384}}, "U1", "5.1.2.3", seconds=5)
+        text = "\n".join(out)
+        self.assertIn("کم‌ردپا", text)
+        self.assertNotIn("AmneziaWG او", text)
+        self.assertIn("vless-xhttp", text)
+        self.assertIn("✓ 3 اتصال تازه به 443 رسید: 5.1.2.3 ×3", text)
+        dump = [c for c in h.cmds if "tcpdump -n" in c][0]
+        self.assertIn("-Q in", dump)
+        self.assertIn("src host 5.1.2.3", dump)
+        self.assertNotIn("udp", dump)
+
+    def test_nothing_reaches(self):
+        out = linux.user_check(self.Host(""), {"stealth": True}, "u1", seconds=5)
+        self.assertIn("هیچ اتصال تازه‌ای", out[-1])
