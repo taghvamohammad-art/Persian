@@ -825,7 +825,9 @@ PersistentKeepalive = 5
        a["h3"], a["h4"], a["public_key"], a["port"])
     with open("/tmp/awgc.conf", "w") as f:
         f.write(conf)
-    cmds = """set -e
+    # a client left from an earlier run of this test goes first
+    cmds = """ip netns del c1 2>/dev/null; ip link del vh 2>/dev/null; sleep 1
+set -e
 ip netns add c1
 ip link add vh type veth peer name vc
 ip link set vc netns c1
