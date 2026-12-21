@@ -168,8 +168,8 @@ def install_base(h, log):
         log("بسته‌های پایه از قبل نصب‌اند.")       # no apt: a broken Ubuntu mirror does not stop a re-run
     else:
         log("نصب بسته‌های پایه (چند دقیقه)…")
-        h.run("export DEBIAN_FRONTEND=noninteractive; apt-get update -q && "
-              "apt-get install -y -q %s" % pkgs, timeout=1800)
+        h.run("export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=600 update -q && "
+              "apt-get -o DPkg::Lock::Timeout=600 install -y -q %s" % pkgs, timeout=1800)
     h.write("/etc/sysctl.d/90-pv.conf",
             "net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\nnet.ipv4.ip_forward=1\n"
             "net.core.rmem_max=16777216\nnet.core.wmem_max=16777216\n")
@@ -443,7 +443,7 @@ def install_web(h, p, log):
     the status page for the bot, only for the routers' addresses."""
     log("نصب وب‌سرور و سایت ظاهری…")
     h.run("export DEBIAN_FRONTEND=noninteractive; command -v nginx >/dev/null || "
-          "apt-get install -y -q --no-install-recommends nginx", timeout=900)
+          "apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends nginx", timeout=900)
     h.run("mkdir -p /var/www/pv /var/lib/pv-agent && chmod 755 /var/lib/pv-agent")
     name = p["domain"].split(".")[0].capitalize() if p.get("domain") else "Soft"
     html = source("site/index.html").decode("utf-8")
@@ -819,7 +819,7 @@ def ensure_own_reality(h, p, log=print):
         doms = " ".join("-d " + shell_quote(n) for n in names)
         res = h.run(r"""set -e
 mkdir -p %(dir)s
-command -v socat >/dev/null || (export DEBIAN_FRONTEND=noninteractive; apt-get install -y -q socat >/dev/null)
+command -v socat >/dev/null || (export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=600 install -y -q socat >/dev/null)
 [ -x ~/.acme.sh/acme.sh ] || curl -fsSL https://get.acme.sh | sh -s email=admin@%(zone)s >/dev/null
 export CF_Token=%(token)s
 ~/.acme.sh/acme.sh --issue --force --server letsencrypt --dns dns_cf %(doms)s --keylength ec-256 --dnssleep 30 >/tmp/pv-acme.log 2>&1
@@ -932,18 +932,18 @@ def install_awg(h, p, log):
         return configure_awg(h, p, log)
     try:
         h.run("export DEBIAN_FRONTEND=noninteractive; add-apt-repository -y ppa:amnezia/ppa && "
-              "apt-get update -q && apt-get install -y -q --no-install-recommends amneziawg-tools git", timeout=1800)
+              "apt-get -o DPkg::Lock::Timeout=600 update -q && apt-get -o DPkg::Lock::Timeout=600 install -y -q --no-install-recommends amneziawg-tools git", timeout=1800)
     except LinuxError as e:
         log("⚠ AmneziaWG نصب نشد:\n%s" % "\n".join(str(e).splitlines()[-15:]))
         return False
-    kernel = h.run("export DEBIAN_FRONTEND=noninteractive; (apt-get install -y -q linux-headers-$(uname -r) "
+    kernel = h.run("export DEBIAN_FRONTEND=noninteractive; (apt-get -o DPkg::Lock::Timeout=600 install -y -q linux-headers-$(uname -r) "
                    "amneziawg-dkms >/dev/null 2>&1 && modprobe amneziawg && echo KERNEL_OK) || true",
                    timeout=1800)
     if "KERNEL_OK" in kernel:
         log("  ماژول کرنل AmneziaWG نصب شد")
     else:
         log("  ماژول کرنل ساخته نشد؛ نسخه‌ی userspace (amneziawg-go) ساخته می‌شود…")
-        h.run("export DEBIAN_FRONTEND=noninteractive; apt-get purge -y -q amneziawg-dkms amneziawg >/dev/null 2>&1 || true")
+        h.run("export DEBIAN_FRONTEND=noninteractive; apt-get -o DPkg::Lock::Timeout=600 purge -y -q amneziawg-dkms amneziawg >/dev/null 2>&1 || true")
         try:
             h.run(AMNEZIAWG_GO, timeout=1800)
         except LinuxError as e:
@@ -1137,7 +1137,7 @@ def user_check(h, p, username, client_ip="", seconds=25, log=print):
     if ports and seconds:
         if not h.run("command -v tcpdump || true").strip():
             log("نصب tcpdump…")
-            h.run("DEBIAN_FRONTEND=noninteractive apt-get install -y -q tcpdump >/dev/null 2>&1 || true",
+            h.run("DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q tcpdump >/dev/null 2>&1 || true",
                   timeout=300, check=False)
         hop = (p.get("awg") or {}).get("hop")
         flt = "udp and (%s)" % " or ".join(["port %d" % x for x in ports] +
@@ -1189,7 +1189,7 @@ def _stealth_user_check(h, user, client_ip="", seconds=25, log=print):
         return out
     if not h.run("command -v tcpdump || true").strip():
         log("نصب tcpdump…")
-        h.run("DEBIAN_FRONTEND=noninteractive apt-get install -y -q tcpdump >/dev/null 2>&1 || true",
+        h.run("DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -q tcpdump >/dev/null 2>&1 || true",
               timeout=300, check=False)
     flt = "tcp dst port 443 and (tcp[tcpflags] & (tcp-syn|tcp-ack)) == tcp-syn"
     if client_ip.strip():
@@ -1790,6 +1790,14 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
                 ensure_own_reality(h, p, log)
             except Exception as e:   # noqa: BLE001 - the borrowed name stays
                 log("⚠ Reality با زیردامنه راه نیفتاد: %s" % str(e)[-300:])
+        awg = None
+        if stealth_only(p) == "awg":
+            # AmneziaWG is all this server offers: it must be there before
+            # Xray stops offering anything (nothing changes for users otherwise)
+            awg = install_awg(h, p, log)
+            if not awg:
+                raise LinuxError("AmneziaWG نصب نشد، پس سرور «فقط AmneziaWG» نشد؛ Xray و تنظیمات اپ "
+                                 "دست نخورد. چند دقیقه بعد دوباره «شروع / ادامه» را بزنید.")
         h.write(XRAY_CONF_DIR + "/template.json", json.dumps(xray_template(p), indent=1))
         h.write(XRAY_CONF_DIR + "/config.json", json.dumps(xray_template(p), indent=1))
         h.run("/usr/local/bin/xray run -test -config %s/config.json" % XRAY_CONF_DIR)
@@ -1797,7 +1805,8 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
         if not awg_on(p):
             # a server set up before with every protocol: AmneziaWG goes quiet
             h.run("systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; true", check=False)
-        awg = install_awg(h, p, log) if install_awg_too else False
+        if awg is None:
+            awg = install_awg(h, p, log) if install_awg_too else False
         if awg:
             try:
                 ensure_awg_hop(h, p, log)
@@ -1852,7 +1861,11 @@ WantedBy=multi-user.target
             raise LinuxError("سرویس %s اجرا نشد:\n%s" % (bad[0], logs[-1500:]))
     finally:
         h.close()
-    return p, server_entry(name, public_ip, p, awg)
+    entry = server_entry(name, public_ip, p, awg)
+    if not entry["protocols"]:
+        # never publish a server the apps cannot use
+        raise LinuxError("این سرور هیچ پروتکلی برای اپ‌ها ندارد؛ تنظیمات اپ منتشر نشد.")
+    return p, entry
 
 
 # Shadowsocks (plain random bytes) and Hysteria2 (QUIC-like) are what filters
