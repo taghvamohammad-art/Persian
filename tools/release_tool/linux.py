@@ -119,7 +119,9 @@ def form_summary(params):
         lines.append("سرور اختصاصی ریسلر کد %d: فقط یوزرهای او، و آن‌ها فقط همین سرور (بدون SSTP)"
                      % params["dedicated"])
     only = stealth_only(params)
-    lines.append(("نصب Xray فقط با %s روی پورت 443 (یک پروتکل روی این آدرس) و pv-agent"
+    lines.append("نصب فقط AmneziaWG (UDP، با پورت‌های جایگزین) و pv-agent؛ Xray برای کاربرها بسته"
+                 if only == "awg" else
+                 ("نصب Xray فقط با %s روی پورت 443 (یک پروتکل روی این آدرس) و pv-agent"
                   % {"xhttp": "XHTTP", "vision": "Reality-Vision"}[only]) if only else
                  "نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent" if stealth(params) else
                  "نصب Xray (Reality، XHTTP، Hysteria2، Shadowsocks، CDN)، AmneziaWG با پورت‌های جایگزین و pv-agent")
@@ -297,6 +299,7 @@ PROTOCOL_CHOICES = [
     ("both", "Reality و XHTTP روی 443 (کم‌ردپا)", True, None),
     ("xhttp", "فقط XHTTP روی 443", True, "xhttp"),
     ("vision", "فقط Reality-Vision روی 443", True, "vision"),
+    ("awg", "فقط AmneziaWG (UDP)", True, "awg"),
     ("full", "همه‌ی پروتکل‌ها (کامل)", False, None),
 ]
 
@@ -306,7 +309,12 @@ def stealth_only(p):
     runs (one protocol per address: which one gets an address blocked shows),
     None for both."""
     only = p.get("only") if stealth(p) else None
-    return only if only in ("xhttp", "vision") else None
+    return only if only in ("xhttp", "vision", "awg") else None
+
+
+def awg_on(p):
+    """AmneziaWG runs for users: a full server, or «فقط AmneziaWG»."""
+    return not stealth(p) or stealth_only(p) == "awg"
 
 
 def protocol_choice(p):
@@ -329,7 +337,7 @@ def kept_types(p):
     if not stealth(p):
         return None
     only = stealth_only(p)
-    return {"xhttp": ["vless-xhttp-reality"], "vision": ["vless-reality-vision"]}.get(
+    return {"xhttp": ["vless-xhttp-reality"], "vision": ["vless-reality-vision"], "awg": ["amneziawg"]}.get(
         only, ["vless-reality-vision", "vless-xhttp-reality"])
 
 
@@ -366,12 +374,12 @@ def xray_template(p):
                 "services": ["HandlerService", "StatsService"]},
         "stats": {},
         "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}}},
-        "inbounds": ([] if only == "xhttp" else [
+        "inbounds": ([] if only in ("xhttp", "awg") else [
             {"tag": "vless-vision", "port": p["vision_port"], "protocol": "vless",
              "settings": vision_settings,
              "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": reality},
              "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}},
-        ]) + ([] if only == "vision" else [xhttp_in]) + ([] if stealth(p) else [
+        ]) + ([] if only in ("vision", "awg") else [xhttp_in]) + ([] if stealth(p) else [
             {"tag": "hy2", "port": p["hy2_port"], "protocol": "hysteria",
              "settings": {"version": 2, "users": []},
              "streamSettings": dict({"network": "hysteria", "hysteriaSettings": {"version": 2},
@@ -1091,7 +1099,7 @@ def user_check(h, p, username, client_ip="", seconds=25, log=print):
     import ipaddress
     out = []
     user = username.strip().lower()
-    if stealth(p):
+    if not awg_on(p):
         return _stealth_user_check(h, user, client_ip, seconds, log)
     # as pvcreds.awg_address (that file is not a module in the packaged tool)
     net = ipaddress.ip_network("10.64.0.0/10")
@@ -1123,7 +1131,9 @@ def user_check(h, p, username, client_ip="", seconds=25, log=print):
         out.append("✗ pv-agent این کاربر را موقتاً کنار گذاشته (یوزر منیجر اتصالش را رد کرد)")
     seen = [k.split("|", 1)[1] for k in (state.get("seen") or {}) if k.split("|", 1)[0] == user]
     out.append("  دیده‌شده در ۳ دقیقه‌ی اخیر روی: %s" % ("، ".join(seen) or "هیچ پروتکلی"))
-    ports = [x for x in (port, int(p.get("hy2_port") or 0)) if x]
+    # Hysteria2's port only where it runs (an AmneziaWG-only server has none:
+    # UDP 443 there would be the users' own QUIC leaving the server)
+    ports = [x for x in (port, 0 if stealth(p) else int(p.get("hy2_port") or 0)) if x]
     if ports and seconds:
         if not h.run("command -v tcpdump || true").strip():
             log("نصب tcpdump…")
@@ -1211,7 +1221,7 @@ def refresh_xray_config(h, p, log=print):
     adopt_server_secrets(h, p, log)
     if not p.get("hy2_pin") or not p.get("reality_public"):
         raise LinuxError("تنظیمات این سرور در ابزار کامل نیست؛ یک بار از «سرور جدید» نصبش کنید.")
-    if not stealth(p):
+    if awg_on(p):
         try:
             ensure_awg_hop(h, p, log)
         except LinuxError as e:
@@ -1259,6 +1269,8 @@ def agent_inbounds(p):
     """Inbound tag -> protocol, for pv-agent to fill with users."""
     if stealth(p):
         only = stealth_only(p)
+        if only == "awg":
+            return {}
         return {k: v for k, v in (("vless-vision", "vless-vision"), ("vless-xhttp", "vless"))
                 if not (only == "xhttp" and k == "vless-vision" or only == "vision" and k == "vless-xhttp")}
     return dict({"vless-vision": "vless-vision", "vless-xhttp": "vless", "hy2": "hysteria", "ss": "shadowsocks"},
@@ -1744,7 +1756,7 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
         p.pop("domain", None)
         p["vision_port"] = 443
         p["xhttp_shared"] = True
-        install_awg_too = False
+        install_awg_too = stealth_only(p) == "awg"
     seen = linux_ip_seen_by_router or public_ip
     routers_cfg, radius_servers, allow = register_um(um_routers, name, seen, p, log, router_addresses)
 
@@ -1782,7 +1794,7 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
         h.write(XRAY_CONF_DIR + "/config.json", json.dumps(xray_template(p), indent=1))
         h.run("/usr/local/bin/xray run -test -config %s/config.json" % XRAY_CONF_DIR)
         h.run("systemctl enable xray >/dev/null 2>&1; systemctl restart xray")
-        if stealth(p):
+        if not awg_on(p):
             # a server set up before with every protocol: AmneziaWG goes quiet
             h.run("systemctl disable --now awg-quick@awg0 >/dev/null 2>&1; true", check=False)
         awg = install_awg(h, p, log) if install_awg_too else False
@@ -1854,7 +1866,7 @@ WEAK_TYPES = ("hysteria2", "shadowsocks-2022")
 def server_entry(name, host, p, awg=True):
     """What the apps need to connect (no secrets of other users: the per-user
     parts come from each user's own username and password)."""
-    entry = _server_entry(name, host, p, awg and not stealth(p))
+    entry = _server_entry(name, host, p, awg and awg_on(p))
     if p.get("dedicated") is not None:
         # a reseller's own server: only his users' apps use it (and only it)
         entry["group"] = provision.dedicated_group(p["dedicated"])

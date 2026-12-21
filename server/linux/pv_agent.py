@@ -1004,7 +1004,8 @@ class Agent:
                   "blocked": len(self.state.get("blocked", {}))}
         if self.cfg.get("dedicated") is not None:
             status["dedicated"] = int(self.cfg["dedicated"])
-        status["protocols"] = sorted(getattr(self.xray, "inbounds", None) or {})   # what this server offers (the bot shows it)
+        # what this server offers (the bot shows it)
+        status["protocols"] = sorted(getattr(self.xray, "inbounds", None) or {}) + (["amneziawg"] if self.awg else [])
         if self.speed:
             try:
                 status["isp"] = self.speed.round(now)

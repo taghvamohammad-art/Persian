@@ -50,10 +50,24 @@ class Stealth(unittest.TestCase):
         self.assertEqual([(x["type"], x["port"]) for x in e["protocols"]], [("vless-reality-vision", 443)])
         self.assertEqual(linux.agent_inbounds(p), {"vless-vision": "vless-vision"})
 
+    def test_only_awg(self):
+        p = params(stealth=True, only="awg", vision_port=443)
+        p["awg"].update({"public": "PUB", "port": 51820})
+        self.assertEqual(linux.xray_template(p)["inbounds"], [])         # Xray: nothing for users
+        e = linux.server_entry("s1", "1.2.3.4", p, awg=True)
+        self.assertEqual([x["type"] for x in e["protocols"]], ["amneziawg"])
+        self.assertEqual(linux.agent_inbounds(p), {})
+        self.assertTrue(linux.awg_on(p))
+        self.assertFalse(linux.awg_on(params(stealth=True)))
+        self.assertTrue(linux.awg_on(params()))
+        self.assertEqual(linux.protocol_choice(p), "awg")
+        self.assertIn("AmneziaWG", linux.form_summary(p)[0])
+
     def test_form_choice(self):
         p = {}
         for choice, stealth, only in (("xhttp", True, "xhttp"), ("vision", True, "vision"),
-                                      ("both", True, None), ("full", False, None), (True, True, None)):
+                                      ("awg", True, "awg"), ("both", True, None), ("full", False, None),
+                                      (True, True, None)):
             self.assertIsNone(linux.form_params(p, "", "", choice, ""))
             self.assertEqual((p["stealth"], p.get("only")), (stealth, only), choice)
         self.assertIn("پروتکل", linux.form_params(p, "", "", "nope", ""))

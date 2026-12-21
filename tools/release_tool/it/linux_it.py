@@ -445,6 +445,51 @@ def stealth_test(params, connect_linux, ip, probe_json):
         problems.append("quick probe left XHTTP out: %s" % out[-300:])
     problems += footprint_test(e, path)
     problems += only_test(p, e, connect_linux, path, probe_json)
+    problems += awg_only_test(params, connect_linux, ip)
+    return problems
+
+
+def awg_only_test(params, connect_linux, ip):
+    """«فقط AmneziaWG»: the server set up again with only AmneziaWG (as
+    changing it in the form does): Xray offers users nothing, the user's
+    AmneziaWG peer is there and connects; then Reality and XHTTP again."""
+    import linux
+    problems = []
+
+    def setup(**kw):
+        return linux.setup_linux(
+            connect_linux, [(base.connector("A"), "A"), (base.connector("B"), "B")], "it1", ip,
+            params=dict(params, stealth=True, **kw), log=print, linux_ip_seen_by_router=base.SLIRP_HOST,
+            router_addresses=REACH)
+    try:
+        p, e = setup(only="awg")
+    except Exception as ex:   # noqa: BLE001
+        return ["awg only: setup: %s" % ex]
+    print(json.dumps(e, indent=1))
+    if [x["type"] for x in e["protocols"]] != ["amneziawg"]:
+        problems.append("awg only: entry %s" % [x["type"] for x in e["protocols"]])
+    time.sleep(20)
+    tcp = sh("ss -ltnp | grep xray || true", check=False)
+    if set(re.findall(r":(\d+)\s", tcp)) - {"10085"}:
+        problems.append("awg only: Xray still listens for users: %s" % tcp)
+    status = sh("cat /var/lib/pv-agent/status.json 2>/dev/null || true", check=False)
+    print("status protocols:", re.findall(r'"protocols": \[[^]]*\]', status))
+    if '"amneziawg"' not in status:
+        problems.append("awg only: status does not list amneziawg")
+    pub = sh("echo %s | awg pubkey" % pvcreds.awg_private(USER, PASS)).strip()
+    if pub not in sh("sudo awg show awg0 allowed-ips", check=False):
+        problems.append("awg only: the user's peer is missing")
+    elif any(x["type"] == "amneziawg" for x in e["protocols"]):
+        problems += ["awg only: " + x for x in awg_client_test(e)]
+    with connect_linux() as h:
+        lines = linux.user_check(h, p, USER, "", seconds=3, log=print)
+    print("\n".join(lines))
+    if not any(l.startswith("✓ peer") for l in lines):
+        problems.append("awg only: user_check does not check AmneziaWG")
+    try:
+        setup()                                   # Reality and XHTTP again for what follows
+    except Exception as ex:   # noqa: BLE001
+        problems.append("awg only: back to both: %s" % ex)
     return problems
 
 
