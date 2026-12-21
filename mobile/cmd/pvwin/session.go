@@ -91,6 +91,16 @@ func (s *session) status() (string, []string, string) {
 	return s.state, s.protocols, s.lastError
 }
 
+// adapterNow: the VPN adapter of the connection up now ("" when none).
+func (s *session) adapterNow() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != "connected" {
+		return ""
+	}
+	return s.adapter
+}
+
 func (s *session) Disconnect() {
 	s.mu.Lock()
 	stop, done := s.stop, s.done
@@ -550,8 +560,14 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 		onSince := time.Now()
 		failures := 0
 		back := false
+		first := true
 		for failures < 2 {
-			if !wait(25 * time.Second) {
+			// the first look comes soon: lost routes showed right after a rebuild
+			gap := 25 * time.Second
+			if first {
+				gap, first = 5*time.Second, false
+			}
+			if !wait(gap) {
 				return
 			}
 			if sstp && len(servers) > 0 && time.Since(onSince) >= returnGap {
@@ -576,6 +592,19 @@ func (s *session) run(cfg *pvcore.SignedConfig, user, pass string, bypass []stri
 				ok = sstpCheck() >= 0
 			} else {
 				ok = pvcore.Check(10000) >= 0
+			}
+			if ok {
+				// the tunnel works, but does Windows still send through it?
+				if fine, via := routesThrough(s.adapter); !fine {
+					if !wait(2 * time.Second) {
+						return
+					}
+					if fine, via = routesThrough(s.adapter); !fine {
+						note("routes lost: Windows sends through %s, not %s; connecting again", via, s.adapter)
+						failures = 2
+						break
+					}
+				}
 			}
 			if !ok {
 				failures++

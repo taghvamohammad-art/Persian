@@ -68,6 +68,16 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class RouteLine(unittest.TestCase):
+    def test_route_in_the_report(self):
+        self.assertTrue(pc.route_ok("PersianVPN-AWG", "PersianVPN-AWG"))
+        self.assertFalse(pc.route_ok("Wi-Fi", "PersianVPN-AWG"))
+        text = pc.format_diag({"state": "connected", "route_via": "Wi-Fi", "adapter": "PersianVPN-AWG"})
+        self.assertIn("مسیر اینترنت ویندوز: Wi-Fi ✗", text)
+        text = pc.format_diag({"state": "connected", "route_via": "PersianVPN-AWG", "adapter": "PersianVPN-AWG"})
+        self.assertIn("✓ (از VPN)", text)
+
+
 class ServerNames(unittest.TestCase):
     def test_changes_seen(self):
         a = {"linux_servers": [{"name": "ubu11", "host": "1.1.1.1"}, {"name": "ubu10", "host": "2.2.2.2"}],

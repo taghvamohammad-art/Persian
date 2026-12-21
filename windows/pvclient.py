@@ -641,6 +641,12 @@ def hotspot_text(h, connected):
     return button, "\n".join(lines)
 
 
+def route_ok(via, adapter):
+    """Windows' internet route goes through the VPN adapter (as the service checks)."""
+    v, a = (via or "").lower(), (adapter or "").lower()
+    return bool(a) and (v == a or a in v)
+
+
 def format_diag(d, user=""):
     """The test report (text, the same sections as the Android app's)."""
     import platform
@@ -653,6 +659,10 @@ def format_diag(d, user=""):
     if h.get("on"):
         out.append("هات‌اسپات: روشن · اشتراک از %s%s" % (h.get("shared") or "-",
                                                      " · ✗ %s" % h["error"] if h.get("error") else ""))
+    if d.get("route_via"):
+        through = d.get("adapter") and route_ok(d["route_via"], d["adapter"])
+        out.append("مسیر اینترنت ویندوز: %s %s" % (d["route_via"], "✓ (از VPN)" if through else
+                   "✗ (از VPN نمی‌رود)" if d.get("adapter") else ""))
     out += ["", "② داخل تانل (همان راهی که برنامه‌ها می‌روند)"]
     e = d.get("engine") or {}
     out.append("  engine: %s" % (e.get("running") or "-"))

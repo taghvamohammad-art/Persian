@@ -126,8 +126,9 @@ func handle(req request) map[string]any {
 	}
 	state, protocols, lastErr := tunnel.status()
 	v, _ := strconv.Atoi(version)
+	via, _ := routeVia()
 	return map[string]any{"ok": true, "state": state, "protocols": protocols, "error": lastErr, "version": v,
-		"shield": guard.list(), "hotspot": hot.status()}
+		"shield": guard.list(), "hotspot": hot.status(), "route_via": via, "adapter": tunnel.adapterNow()}
 }
 
 // diag: what the app's test screen shows. The engine's own test through
@@ -135,7 +136,9 @@ func handle(req request) map[string]any {
 // (while connected these go out through the tunnel too), and the log.
 func diag() map[string]any {
 	state, protocols, lastErr := tunnel.status()
-	out := map[string]any{"ok": true, "state": state, "protocols": protocols, "error": lastErr}
+	via, _ := routeVia()
+	out := map[string]any{"ok": true, "state": state, "protocols": protocols, "error": lastErr,
+		"route_via": via, "adapter": tunnel.adapterNow()}
 	var engine map[string]any
 	if json.Unmarshal([]byte(pvcore.Diagnose(10000)), &engine) == nil {
 		out["engine"] = engine
