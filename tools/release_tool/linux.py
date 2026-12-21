@@ -1825,8 +1825,24 @@ out["agent"] = [l.split(": ", 1)[-1][:220] for l in j if any(k in l for k in
 x = sh("journalctl -u xray -n 400 --no-pager 2>/dev/null; tail -n 400 /var/log/xray/access.log 2>/dev/null")
 out["xray_err"] = [l[-220:] for l in x.splitlines() if any(k in l.lower() for k in
                    ("reality", "invalid", "rejected", "failed", "not found"))][-4:]
+try:
+    out["radius"] = json.load(open("/var/lib/pv-agent/status.json")).get("radius") or {}
+    out["now"] = int(__import__("time").time())
+except Exception:
+    out["radius"] = None
 print(json.dumps(out))
 """
+
+
+def radius_line(r, now):
+    """One line on whether RADIUS reaches User Manager (None: nothing yet)."""
+    if not isinstance(r, dict) or not (r.get("ok_at") or r.get("err_at")):
+        return None
+    ok, err = r.get("ok_at") or 0, r.get("err_at") or 0
+    if ok >= err:
+        return "✓ RADIUS به یوزر منیجر می‌رسد (آخرین بار %d ثانیه پیش)" % max(0, now - ok)
+    return ("✗ RADIUS به یوزر منیجر نمی‌رسد (%s؛ آخرین موفق: %s): مصرف کاربرهای این سرور حساب نمی‌شود"
+            % (r.get("err", "?"), ("%d دقیقه پیش" % ((now - ok) // 60)) if ok else "هرگز"))
 
 
 def server_health(h, log=print):
@@ -1848,6 +1864,9 @@ def server_health(h, log=print):
         log("  pv-agent: (خبری از گرفتن کاربرها در لاگ نیست)")
     for l in r.get("xray_err") or []:
         log("  Xray: %s" % l)
+    line = radius_line(r.get("radius"), r.get("now") or int(time.time()))
+    if line:
+        log("  " + line)
     return r
 
 

@@ -44,6 +44,10 @@ CONFIG = "/etc/pv-agent/config.json"
 # 2026/11/09 20:11:23.649858 from tcp:1.2.3.4:59426 accepted tcp:x:443 [vless-vision >> direct] email: 25g00001
 import re as _re  # noqa: E402
 ACCESS_RE = _re.compile(r"\[([\w.-]+) (?:>>|->) [^\]]*\] email: (\S+)")
+# where a user comes from (to close his connections when he may no longer be here)
+FROM_RE = _re.compile(r"from (?:tcp:|udp:)?\[?([0-9a-fA-F.:]+?)\]?:\d+ accepted .*? email: (\S+)")
+CUT_WINDOW = 900              # seconds: the addresses a user came from lately
+REAUTH_EVERY = 300            # seconds: a running session is asked about again
 
 
 def xray_email(name, tag):
@@ -933,12 +937,43 @@ class Agent:
         self.source = source
         if new.keys() != self.users.keys():
             log.info("%d users allowed (from %s)", len(new), source)
+        gone = {n.lower() for n in self.users} - {n.lower() for n in new}
+        if gone and not self.first:
+            self.cut(gone)
         self.users = new
         self.first = False
 
     def block(self, name):
         self.state.setdefault("blocked", {})[name.lower()] = time.time()
         log.info("User Manager rejected %s: removed for now", name)
+
+    def radius_result(self, ok, err=None, now=None):
+        """Whether RADIUS reached User Manager (in the status: the bot warns
+        when it has not for a while - the users' traffic is then not counted)."""
+        r = self.state.setdefault("radius", {})
+        now = int(now or time.time())
+        if ok:
+            r["ok_at"] = now
+        else:
+            r["err_at"], r["err"] = now, str(err)[:200]
+
+    def cut(self, names, now=None):
+        """Ends the open connections of users who may no longer be here
+        (volume or time over, disabled, rejected): Xray keeps a removed user's
+        open connections, so they are closed by the addresses he came from in
+        the last minutes (AmneziaWG: removing the peer is enough)."""
+        now = now or time.time()
+        ips = self.state.get("ips", {})
+        addrs = sorted({ip for n in names for ip, t in (ips.get(n.lower()) or {}).items()
+                        if now - t < CUT_WINDOW})
+        for ip in addrs:
+            try:
+                subprocess.run(["ss", "-K", "dst", ip, "sport", "=", ":443"], capture_output=True, timeout=10)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                log.warning("cut %s: %s", ip, e)
+        if addrs:
+            log.info("cut %s (%d addresses)", ", ".join(sorted(names)), len(addrs))
+        return addrs
 
     # ---------------------------------------------------------------- traffic
 
@@ -1005,17 +1040,38 @@ class Agent:
                 password = self.users.get(name)
                 if password is not None:
                     try:
-                        if not self.radius.authorize(name, password):
+                        ok = self.radius.authorize(name, password)
+                        self.radius_result(True, now=now)
+                        if not ok:
                             self.block(name)
                             continue
                     except OSError as e:
+                        self.radius_result(False, e, now)
                         log.warning("radius authorize %s: %s (letting the user in)", name, e)
                 s = sessions[key] = {"sid": "pv%x%s" % (int(now), secrets.token_hex(3)), "name": name,
-                                     "proto": proto or "xray", "start": now, "in": 0, "out": 0, "last": now, "started": False}
+                                     "proto": proto or "xray", "start": now, "in": 0, "out": 0, "last": now,
+                                     "started": False, "auth": now}
             s["in"] += up
             s["out"] += down
             s["last"] = now
+        rejected = set()
         for key, s in list(sessions.items()):
+            # asked again every REAUTH_EVERY: a user whose volume or time ran
+            # out during the session is refused now (and cut below)
+            password = self.users.get(s["name"])
+            if password is not None and now - s.get("auth", s["start"]) >= REAUTH_EVERY \
+                    and now - s["last"] <= IDLE_STOP:
+                try:
+                    ok = self.radius.authorize(s["name"], password)
+                    self.radius_result(True, now=now)
+                    s["auth"] = now
+                    if not ok:
+                        self.block(s["name"])
+                        rejected.add(s["name"])
+                        s["last"] = now - IDLE_STOP - 1          # its Stop goes out now
+                except OSError as e:
+                    self.radius_result(False, e, now)
+                    log.warning("radius authorize %s: %s (kept)", s["name"], e)
             idle = now - s["last"] > IDLE_STOP
             kind = STOP if idle else (INTERIM if s["started"] else START)
             port = s.get("proto")
@@ -1028,8 +1084,12 @@ class Agent:
                                         port=port)
                 if idle:
                     del sessions[key]
+                self.radius_result(True, now=now)
             except OSError as e:
+                self.radius_result(False, e, now)
                 log.warning("radius accounting %s: %s (kept for the next round)", s["name"], e)
+        if rejected:
+            self.cut(rejected, now)
 
     # ---------------------------------------------------------------- who is connected
 
@@ -1055,6 +1115,13 @@ class Agent:
             self.abuse.from_access_log(text, now)
         except Exception as e:   # noqa: BLE001 - the users come first
             log.warning("abuse watch: %s", e)
+        ips = self.state.setdefault("ips", {})
+        for m in FROM_RE.finditer(text):
+            ips.setdefault(split_email(m.group(2))[0].lower(), {})[m.group(1)] = int(now)
+        for user in list(ips):
+            ips[user] = {ip: t for ip, t in ips[user].items() if now - t < CUT_WINDOW}
+            if not ips[user]:
+                del ips[user]
         for m in ACCESS_RE.finditer(text):
             key = "%s|%s" % (split_email(m.group(2))[0], m.group(1))
             hit = seen.setdefault(key, [now, 0])
@@ -1109,6 +1176,7 @@ class Agent:
                   "blocked": len(self.state.get("blocked", {}))}
         if self.cfg.get("dedicated") is not None:
             status["dedicated"] = int(self.cfg["dedicated"])
+        status["radius"] = dict(self.state.get("radius") or {})
         # what this server offers (the bot shows it)
         status["protocols"] = sorted(getattr(self.xray, "inbounds", None) or {}) + (["amneziawg"] if self.awg else [])
         try:

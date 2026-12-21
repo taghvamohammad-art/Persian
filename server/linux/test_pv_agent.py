@@ -270,6 +270,69 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(srv.accounting[-1][1], pa.STOP)
         self.assertEqual(agent.state["sessions"], {})
 
+    def test_reauth_cuts_a_user_whose_volume_ran_out(self):
+        """Asked again every REAUTH_EVERY: refused now (volume over) means
+        his session stops and his open connections are closed."""
+        agent, srv = self.make({"25g00001": "abc123"})
+        pa.fetch_users = lambda routers, dedicated=None: ({"25g00001": "abc123"}, "um1")
+        agent.sync_users()
+        agent.state["ips"] = {"25g00001": {"5.6.7.8": 1000}}
+        cut = []
+        agent.cut = lambda names, now=None: cut.append(set(names))
+        agent.xray.pending = {"25g00001": [100, 2000]}
+        agent.account(agent.collect(), now=1000)
+        self.assertEqual(len(srv.auth_seen), 1)
+        agent.xray.pending = {"25g00001": [1, 1]}
+        agent.account(agent.collect(), now=1100)
+        self.assertEqual(len(srv.auth_seen), 1)                      # not yet asked again
+        srv.users = {}                                               # User Manager now refuses him
+        agent.xray.pending = {"25g00001": [1, 1]}
+        agent.account(agent.collect(), now=1000 + pa.REAUTH_EVERY + 5)
+        self.assertEqual(len(srv.auth_seen), 2)
+        self.assertEqual(srv.accounting[-1][1], pa.STOP)
+        self.assertEqual(agent.state["sessions"], {})
+        self.assertIn("25g00001", agent.state["blocked"])
+        self.assertEqual(cut, [{"25g00001"}])
+        self.assertIn("ok_at", agent.state["radius"])
+
+    def test_radius_unreachable_is_in_the_status(self):
+        agent, srv = self.make({"25g00001": "abc123"})
+        agent.radius.servers[0]["acct_port"] = agent.radius.servers[0]["auth_port"] = 9   # nobody there
+        agent.radius.timeout = 0.2 if hasattr(agent.radius, "timeout") else None
+        pa.fetch_users = lambda routers, dedicated=None: ({"25g00001": "abc123"}, "um1")
+        agent.sync_users()
+        agent.xray.pending = {"25g00001": [100, 2000]}
+        agent.account(agent.collect(), now=1000)
+        r = agent.state["radius"]
+        self.assertEqual(r["err_at"], 1000)
+        self.assertNotIn("ok_at", r)
+        self.assertIn("25g00001", agent.state["sessions"])          # kept for the next round
+
+    def test_removed_user_is_cut(self):
+        agent, srv = self.make({})
+        users = {"25g00001": "a", "25g00002": "b"}
+        pa.fetch_users = lambda routers, dedicated=None: (dict(users), "um1")
+        agent.sync_users()
+        cut = []
+        agent.cut = lambda names, now=None: cut.append(set(names))
+        del users["25g00002"]                                        # profile used up
+        agent.sync_users()
+        self.assertEqual(cut, [{"25g00002"}])
+
+    def test_cut_closes_the_users_addresses(self):
+        agent, srv = self.make({})
+        agent.state["ips"] = {"25g00001": {"5.6.7.8": 1000, "9.9.9.9": 1}}
+        calls = []
+        real = pa.subprocess.run
+        pa.subprocess.run = lambda cmd, **kw: calls.append(cmd)
+        try:
+            self.assertEqual(agent.cut({"25G00001"}, now=1100), ["5.6.7.8"])
+        finally:
+            pa.subprocess.run = real
+        self.assertEqual(calls, [["ss", "-K", "dst", "5.6.7.8", "sport", "=", ":443"]])
+        log = "2026/12/21 10:00:00.1 from tcp:5.6.7.8:1234 accepted tcp:x:443 [vless-xhttp >> direct] email: 25G00001@vless-xhttp\n"
+        self.assertEqual(pa.FROM_RE.search(log).groups(), ("5.6.7.8", "25G00001@vless-xhttp"))
+
     def test_one_session_per_user(self):
         """The app spreads a connection over several protocols (the pool); User
         Manager ends sessions over the shared-users limit and their traffic is

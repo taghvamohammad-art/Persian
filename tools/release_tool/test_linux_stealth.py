@@ -256,3 +256,13 @@ class AbuseProtection(unittest.TestCase):
         self.assertIn("random.shuffle(ips)", linux.NEIGHBOR_PY)
         self.assertIn("time.sleep(0.35)", linux.NEIGHBOR_PY)
         compile(linux.NEIGHBOR_PY, "pv-neighbor.py", "exec")
+
+
+class RadiusLine(unittest.TestCase):
+    def test_lines(self):
+        self.assertIsNone(linux.radius_line({}, 1000))
+        self.assertIn("✓", linux.radius_line({"ok_at": 990}, 1000))
+        line = linux.radius_line({"ok_at": 100, "err_at": 1000, "err": "timed out"}, 1000)
+        self.assertIn("✗", line)
+        self.assertIn("timed out", line)
+        self.assertIn("هرگز", linux.radius_line({"err_at": 1000, "err": "x"}, 1000))
