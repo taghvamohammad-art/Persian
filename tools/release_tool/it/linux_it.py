@@ -481,6 +481,7 @@ def awg_only_test(params, connect_linux, ip):
         problems.append("awg only: the user's peer is missing")
     elif any(x["type"] == "amneziawg" for x in e["protocols"]):
         problems += ["awg only: " + x for x in awg_client_test(e)]
+        problems += awg_quick_probe_test(e)
     with connect_linux() as h:
         lines = linux.user_check(h, p, USER, "", seconds=3, log=print)
     print("\n".join(lines))
@@ -800,6 +801,34 @@ def tun_e2e(entry):
         eng.wait(timeout=30)
         sh("sudo ip netns del pvcli", check=False)
     return out
+
+
+def awg_quick_probe_test(entry):
+    """The connect probe takes the first AmneziaWG port that answers: with
+    every hop port dropped by the network (as some operators do), it does
+    not wait the whole timeout for them (it did: 7 s on every connect)."""
+    a = next(p for p in entry["protocols"] if p["type"] == "amneziawg")
+    if not a.get("hop"):
+        return ["awg probe: no hop ports"]
+    lo, hi = a["hop"][0], a["hop"][-1]
+    path = tempfile.mktemp(suffix=".json")
+    with open(path, "w") as f:
+        json.dump(dict(entry, host="10.200.0.1", protocols=[a]), f)
+    rule = "-t raw %s PREROUTING -i vh -p udp --dport %d:%d -j DROP" % ("%s", lo, hi)
+    sh("sudo iptables " + rule % "-I", check=False)
+    try:
+        t = time.time()
+        out = sh("sudo ip netns exec c1 /tmp/pvprobe -quick -entry %s -user %s -pass %s -timeout 7000 2>&1"
+                 % (path, USER, PASS), check=False, timeout=120)
+        took = time.time() - t
+    finally:
+        sh("sudo iptables " + rule % "-D", check=False)
+    print(out, "took %.1fs with the hop ports dropped" % took)
+    if '"amneziawg":-1' in out.replace(" ", "") or '"amneziawg"' not in out:
+        return ["awg probe: the main port did not work: %s" % out[-300:]]
+    if took > 4:
+        return ["awg probe waited for the dropped hop ports: %.1fs" % took]
+    return []
 
 
 def awg_client_test(entry):

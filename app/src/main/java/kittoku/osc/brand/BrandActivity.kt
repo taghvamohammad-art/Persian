@@ -155,18 +155,7 @@ class BrandActivity : AppCompatActivity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         }
 
-        // Pick up a newer signed server list in the background.
-        if (config != null) {
-            io.execute {
-                if (ConfigManager.refresh(applicationContext)) {
-                    val fresh = ConfigManager.current(applicationContext)
-                    runOnUiThread {
-                        config = fresh
-                        renderUpdate()
-                    }
-                }
-            }
-        }
+        refreshConfig()
 
         render()
         handleIncoming(intent)
@@ -221,8 +210,28 @@ class BrandActivity : AppCompatActivity() {
         renderConnection()
     }
 
+    private var lastConfigRefresh = 0L
+
+    /** A newer signed server list, in the background (opening the app, and coming back to it). */
+    private fun refreshConfig() {
+        if (config == null) return
+        val now = System.currentTimeMillis()
+        if (now - lastConfigRefresh < 2 * 60_000L) return
+        lastConfigRefresh = now
+        io.execute {
+            if (ConfigManager.refresh(applicationContext)) {
+                val fresh = ConfigManager.current(applicationContext)
+                runOnUiThread {
+                    config = fresh
+                    renderUpdate()
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        refreshConfig()
         // back from the "install unknown apps" setting
         if (installAfterPermission) {
             installAfterPermission = false

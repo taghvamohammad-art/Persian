@@ -3,6 +3,7 @@ package pvcore
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
@@ -539,7 +540,7 @@ func probeAwg(serverJSON, user, pass string, timeout time.Duration) (int, error)
 	ports := awgPortsOf(serverJSON)
 	host := awgHostOf(uapi)
 	if len(ports) < 2 || host == "" {
-		return probeAwgAt(uapi, user, timeout)
+		return probeAwgAt(uapi, user, timeout, nil)
 	}
 	try := []int{ports[0]}
 	for _, i := range rand.Perm(len(ports) - 1)[:min(2, len(ports)-1)] {
@@ -550,10 +551,15 @@ func probeAwg(serverJSON, user, pass string, timeout time.Duration) (int, error)
 		err      error
 	}
 	out := make(chan res, len(try))
+	// the first port that works is taken at once: waiting for a port the
+	// network never answers cost the whole timeout on every connect. The
+	// others are stopped, and waited for (closing takes milliseconds), so
+	// no probe of ours still talks to the server once the tunnel starts.
+	stop := make(chan struct{})
 	for _, port := range try {
 		port := port
 		go func() {
-			ms, err := probeAwgAt(withAwgPort(uapi, host, port), user, timeout)
+			ms, err := probeAwgAt(withAwgPort(uapi, host, port), user, timeout, stop)
 			out <- res{port, ms, err}
 		}()
 	}
@@ -567,8 +573,9 @@ func probeAwg(serverJSON, user, pass string, timeout time.Duration) (int, error)
 			}
 			continue
 		}
-		if best.ms < 0 || r.ms < best.ms {
+		if best.ms < 0 {
 			best = r
+			close(stop)
 		}
 	}
 	if best.ms < 0 {
@@ -579,7 +586,9 @@ func probeAwg(serverJSON, user, pass string, timeout time.Duration) (int, error)
 	return best.ms, nil
 }
 
-func probeAwgAt(uapi, user string, timeout time.Duration) (int, error) {
+// probeAwgAt: a handshake and a ping through a probe tunnel. A closed stop
+// ends it early (another port already works).
+func probeAwgAt(uapi, user string, timeout time.Duration, stop <-chan struct{}) (int, error) {
 	src, err := netip.ParseAddr(AwgAddress(user))
 	if err != nil {
 		return -1, err
@@ -597,6 +606,11 @@ func probeAwgAt(uapi, user string, timeout time.Duration) (int, error) {
 	}
 	shook := -1
 	for time.Since(start) < timeout {
+		select {
+		case <-stop:
+			return -1, errStopped
+		default:
+		}
 		state, err := dev.IpcGet()
 		if err == nil && strings.Contains(state, "last_handshake_time_sec=") &&
 			!strings.Contains(state, "last_handshake_time_sec=0\n") {
@@ -617,7 +631,7 @@ func probeAwgAt(uapi, user string, timeout time.Duration) (int, error) {
 	if left < 1500*time.Millisecond {
 		left = 1500 * time.Millisecond
 	}
-	small, big := ptun.pingBoth(left)
+	small, big := ptun.pingBoth(left, stop)
 	switch {
 	case !small && !big:
 		return -1, fmt.Errorf("handshake ok but no data comes back (filtered?)")
@@ -693,7 +707,10 @@ const pingID = 0x7076
 
 // pingBoth sends small (seq 1xx) and full-size (seq 2xx) pings, a few times,
 // and tells which sizes got an answer.
-func (t *pingTun) pingBoth(wait time.Duration) (small, big bool) {
+// errStopped: a probe stopped because another one already works.
+var errStopped = errors.New("stopped (another port works)")
+
+func (t *pingTun) pingBoth(wait time.Duration, stop <-chan struct{}) (small, big bool) {
 	deadline := time.After(wait)
 	tick := time.NewTicker(400 * time.Millisecond)
 	defer tick.Stop()
@@ -729,6 +746,8 @@ func (t *pingTun) pingBoth(wait time.Duration) (small, big bool) {
 				send()
 			}
 		case <-deadline:
+			return
+		case <-stop:
 			return
 		}
 	}

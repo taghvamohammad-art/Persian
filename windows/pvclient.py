@@ -175,6 +175,12 @@ class Config:
         return False
 
 
+def server_names(cfg):
+    """Which servers a config offers (what a reconnect would change)."""
+    return sorted(str(x.get("name", "")) + "@" + str(x.get("host", "")) for x in
+                  (cfg.get("linux_servers") or []) + (cfg.get("servers") or []) if isinstance(x, dict))
+
+
 def https(url, pins, body=None, any_cert=False, timeout=15):
     """GET/POST with the certificate checked against the config's pins."""
     pins = {p.replace(":", "").lower() for p in pins}
@@ -985,6 +991,24 @@ class Window(QWidget):
         if int(upd.get("version_code", 0)) > BUILD and getattr(sys, "frozen", False):
             self.status_ready.emit(("update", upd))
 
+    def refresh_config_bg(self, min_gap=0):
+        """A newer signed config in the background; connected and the servers
+        changed: connect again (config_changed)."""
+        now = time.time()
+        if now - getattr(self, "_config_at", 0) < min_gap:
+            return
+        self._config_at = now
+
+        def job():
+            before = server_names(self.config.cfg)
+            try:
+                newer = self.config.refresh()
+            except Exception:   # noqa: BLE001 - tried again later
+                return
+            if newer and server_names(self.config.cfg) != before:
+                self.status_ready.emit(("config_changed", None))
+        threading.Thread(target=job, daemon=True).start()
+
     # pages
     def login_page(self):
         w = QFrame()
@@ -1060,6 +1084,11 @@ class Window(QWidget):
         self.account_timer.setInterval(5 * 60 * 1000)        # used volume, while the app is open
         self.account_timer.timeout.connect(self.refresh_account)
         self.account_timer.start()
+        # a newer server list while the app is open (it was fetched only at start)
+        self.config_timer = QTimer(self)
+        self.config_timer.setInterval(30 * 60 * 1000)
+        self.config_timer.timeout.connect(self.refresh_config_bg)
+        self.config_timer.start()
         self.b_bypass = QPushButton("")
         self.b_bypass.clicked.connect(self.edit_bypass)
         lay.addWidget(self.b_bypass)
@@ -1139,6 +1168,11 @@ class Window(QWidget):
             self.set_look("off", msg[1])
         elif kind == "update":
             self.offer_update(msg[1])
+        elif kind == "config_changed":
+            # the servers changed while connected (one removed, new ones added):
+            # connect again with the new list
+            if self.wanted:
+                self.connect_vpn()
         elif kind == "hotspot_failed":
             self.show_hotspot(self.hotspot)
             QMessageBox.warning(self, APP_NAME, msg[1])
@@ -1319,6 +1353,7 @@ class Window(QWidget):
             return
         user, pw = self.creds()
         bypass = self.bypass()
+        self.refresh_config_bg(min_gap=120)     # for the next connect, if there is a newer list
         self.wanted = True
         self.set_look("busy", "در حال آماده‌سازی…")
         raw = self.config.raw

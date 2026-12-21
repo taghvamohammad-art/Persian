@@ -40,6 +40,8 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import kotlinx.coroutines.runBlocking
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -62,6 +64,8 @@ internal const val NOTIFICATION_CERTIFICATE_ID = 4
 
 
 private const val LINUX_RETURN_EVERY_MS = 5 * 60_000L   // on SSTP: how often Linux is tried again
+private const val CONFIG_REFRESH_MIN_GAP_MS = 2 * 60_000L    // not more often than this on reconnects
+private const val CONFIG_REFRESH_EVERY_MS = 30 * 60_000L     // while connected
 private const val LINUX_FIRST_RETURN_MS = 20_000L        // SSTP first (path memory): the first look at Linux
 
 class SstpVpnService : VpnService() {
@@ -75,6 +79,8 @@ class SstpVpnService : VpnService() {
 
     private var jobReconnect: Job? = null
     private var jobConnect: Job? = null
+    private var jobConfig: Job? = null
+    @Volatile private var lastConfigRefresh = 0L
     private var jobLinuxReturn: Job? = null
     private var linuxTunnel: LinuxTunnel? = null
 
@@ -259,6 +265,7 @@ class SstpVpnService : VpnService() {
                 // ensure that reconnection has been completely canceled or done
                 runBlocking { jobReconnect?.cancelAndJoin() }
 
+                jobConfig?.cancel()
                 stopLinux()
                 controller?.disconnect()
                 controller = null
@@ -279,15 +286,69 @@ class SstpVpnService : VpnService() {
      * Linux servers first (fastest working protocol, chosen automatically),
      * SSTP when none of them works.
      */
+    /** The Linux servers of this account's group in the current config. */
+    private fun linuxServersNow(): List<String> = try {
+        kittoku.osc.brand.ServerGroups.pick(
+            kittoku.osc.brand.ConfigManager.current(this).linuxServers,
+            kittoku.osc.brand.BrandSession.serverGroup(prefs)).map { it.toString() }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    /**
+     * A newer signed server list, fetched in the background on every connect
+     * and every 30 minutes while connected (it used to be fetched only when
+     * the app's screen was opened: users kept old servers for days). When it
+     * changes what this connection uses, the connection moves: off a server
+     * that is gone, or from SSTP to new Linux servers.
+     */
+    private fun refreshConfigSoon(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastConfigRefresh < CONFIG_REFRESH_MIN_GAP_MS) return
+        lastConfigRefresh = now
+        scope.launch {
+            val newer = try {
+                withContext(Dispatchers.IO) { kittoku.osc.brand.ConfigManager.refresh(this@SstpVpnService) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                false
+            }
+            if (!newer) return@launch
+            val version = kittoku.osc.brand.ConfigManager.current(this@SstpVpnService).version
+            logWriter?.report("config updated to version $version")
+            val linux = linuxServersNow()
+            val names = linux.mapNotNull { runCatching { JSONObject(it).optString("name") }.getOrNull() }.toSet()
+            val tunnel = linuxTunnel
+            when {
+                tunnel != null -> {
+                    val using = tunnel.current.substringBefore("/")
+                    if (using.isNotEmpty() && using !in names) {
+                        logWriter?.report("server $using is gone from the config: reconnecting")
+                        stopLinux()
+                        startShield(quiet = true)
+                        startConnection()
+                    }
+                }
+                controller != null && linux.isNotEmpty() ->
+                    watchLinuxReturn(linux, LINUX_FIRST_RETURN_MS)   // new servers may work: look soon
+            }
+        }
+    }
+
     private fun startConnection(leftSstp: Boolean = false) {
+        refreshConfigSoon()
+        if (jobConfig?.isActive != true) {
+            jobConfig = scope.launch {
+                while (isActive) {
+                    delay(CONFIG_REFRESH_EVERY_MS)
+                    refreshConfigSoon(force = true)
+                }
+            }
+        }
         // a reseller's own server: his users use it and nothing else (no SSTP)
         val group = kittoku.osc.brand.BrandSession.serverGroup(prefs)
-        val linux = try {
-            kittoku.osc.brand.ServerGroups.pick(
-                kittoku.osc.brand.ConfigManager.current(this).linuxServers, group).map { it.toString() }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        val linux = linuxServersNow()
         // on a network where only SSTP worked last time: SSTP at once, Linux
         // is tried again shortly after
         val netKey = kittoku.osc.brand.NetworkPath.current(this)
@@ -614,6 +675,7 @@ class SstpVpnService : VpnService() {
         logWriter = null
 
         removeStatusNotification()
+        jobConfig?.cancel()
         stopLinux()
         controller?.kill(false, null)
         controller = null

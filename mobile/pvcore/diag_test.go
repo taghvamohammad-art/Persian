@@ -133,7 +133,7 @@ func TestPingTunCarriesPings(t *testing.T) {
 	pt := newPingTun(netip.MustParseAddr("10.64.1.2"))
 	defer pt.Close()
 	done := make(chan [2]bool)
-	go func() { s, b := pt.pingBoth(2 * time.Second); done <- [2]bool{s, b} }()
+	go func() { s, b := pt.pingBoth(2*time.Second, nil); done <- [2]bool{s, b} }()
 	buf := [][]byte{make([]byte, 2000)}
 	sizes := []int{0}
 	for i := 0; i < 4; i++ { // the device reads the requests and "answers" them

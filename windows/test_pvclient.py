@@ -68,6 +68,17 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class ServerNames(unittest.TestCase):
+    def test_changes_seen(self):
+        a = {"linux_servers": [{"name": "ubu11", "host": "1.1.1.1"}, {"name": "ubu10", "host": "2.2.2.2"}],
+             "servers": [{"host": "3.3.3.3"}]}
+        b = {"linux_servers": [{"name": "ubu11", "host": "1.1.1.1"}, {"name": "ubu12", "host": "4.4.4.4"}],
+             "servers": [{"host": "3.3.3.3"}]}
+        self.assertNotEqual(pc.server_names(a), pc.server_names(b))       # ubu10 gone, ubu12 new
+        self.assertEqual(pc.server_names(a), pc.server_names(dict(a, version=9)))
+        self.assertEqual(pc.server_names({}), [])
+
+
 class Shield(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows paths")
     def test_clean_shield(self):
