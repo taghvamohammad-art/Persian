@@ -634,6 +634,20 @@ def fix_own_site_port(h):
           check=False)
 
 
+# Words a filter looks for in the name (SNI) a connection asks for: a VPN's
+# own site next door is the worst name to borrow (gatekeepvpn.xyz)
+SNI_BAD_WORDS = ("vpn", "proxy", "v2ray", "xray", "vless", "vmess", "trojan", "shadowsocks", "socks",
+                 "tunnel", "wireguard", "wg", "openvpn", "outline", "hiddify", "marzban", "panel",
+                 "filter", "unblock", "bypass", "psiphon", "lantern", "tor-", "-tor", "nord", "surfshark",
+                 "expressvpn", "anonym", "hide", "privacy", "secure-")
+
+
+def sni_suspicious(name):
+    """A name a filter may block on sight (see SNI_BAD_WORDS)."""
+    low = (name or "").lower()
+    return any(w in low for w in SNI_BAD_WORDS)
+
+
 NEIGHBOR_PY = r"""
 import concurrent.futures as cf, ipaddress, json, os, socket, ssl, sys, tempfile, time
 
@@ -657,7 +671,7 @@ def names_of(ip):
     return [n for n in out if "*" not in n and "." in n and len(n) < 64]
 
 BAD = ("cloudflare", "akamai", "fastly", "cdn", "google", "amazon", "microsoft", "apple",
-       "localhost", "local", "invalid", "example", "plesk", "cpanel", "vesta", "hestia", "ispmanager")
+       "localhost", "local", "invalid", "example", "plesk", "cpanel", "vesta", "hestia", "ispmanager") + %s
 
 def resolves_to(name, ip):
     # the name's own address: a real site answers there; another Reality
@@ -710,7 +724,7 @@ def main():
                       "certs": sum(1 for v in found.values() if v), "fit": len(ok)}))
 
 main()
-"""
+""" % repr(SNI_BAD_WORDS)
 
 
 def ensure_neighbor(h, p, log=print):
@@ -723,6 +737,11 @@ def ensure_neighbor(h, p, log=print):
     h.write("/tmp/pv-neighbor.py", NEIGHBOR_PY)
     try:
         n = neighbor(p)
+        if n and sni_suspicious(n["name"]):
+            log("  ⚠ نام سایت همسایه‌ی فعلی (%s) برای فیلتر مشکوک است؛ جستجوی دوباره…" % n["name"])
+            p["old_names"] = sorted(set(p.get("old_names") or []) | {n["name"]})[-6:]
+            p.pop("neighbor", None)
+            n = None
         if n:
             out = h.run("python3 /tmp/pv-neighbor.py %s %s %s" % (ip, shell_quote(n["ip"]), shell_quote(n["name"])),
                         check=False, timeout=30)

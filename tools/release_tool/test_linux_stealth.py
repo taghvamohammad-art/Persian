@@ -173,3 +173,39 @@ class StealthUserCheck(unittest.TestCase):
     def test_nothing_reaches(self):
         out = linux.user_check(self.Host(""), {"stealth": True}, "u1", seconds=5)
         self.assertIn("هیچ اتصال تازه‌ای", out[-1])
+
+
+class NeighborNames(unittest.TestCase):
+    """Reality never borrows a name a filter blocks on sight."""
+
+    def test_suspicious(self):
+        for n in ("www.gatekeepvpn.xyz", "v2ray-panel.net", "my-proxy.io", "xray.example.org"):
+            self.assertTrue(linux.sni_suspicious(n), n)
+        for n in ("www.speedtest.net", "shop.dentalcare.de", "blog.example-garden.com"):
+            self.assertFalse(linux.sni_suspicious(n), n)
+        self.assertIn("'vpn'", linux.NEIGHBOR_PY)          # the search on the server skips them too
+
+    def test_stored_vpn_name_is_replaced(self):
+        class H:
+            def __init__(self):
+                self.cmds = []
+
+            def run(self, cmd, check=True, timeout=None):
+                self.cmds.append(cmd)
+                if cmd.startswith("ip -4 route"):
+                    return "94.158.245.147"
+                if cmd.startswith("python3 /tmp/pv-neighbor.py") and cmd.count(" ") == 2:
+                    return '{"found": {"ip": "94.158.245.9", "name": "shop.example-garden.com", "ms": 50}, ' \
+                           '"certs": 9, "fit": 2}'
+                return ""
+
+            def write(self, path, data, mode=None):
+                pass
+        p = params(stealth=True, neighbor={"ip": "94.158.245.222", "name": "www.gatekeepvpn.xyz"})
+        h = H()
+        linux.ensure_neighbor(h, p, log=print)
+        self.assertEqual(p["neighbor"]["name"], "shop.example-garden.com")
+        self.assertIn("www.gatekeepvpn.xyz", p["old_names"])
+        self.assertEqual(linux.reality_sni(p), "shop.example-garden.com")
+        # the stored name was not checked again, a search was made
+        self.assertFalse(any("94.158.245.222" in c for c in h.cmds))
