@@ -482,6 +482,7 @@ def awg_only_test(params, connect_linux, ip):
     elif any(x["type"] == "amneziawg" for x in e["protocols"]):
         problems += ["awg only: " + x for x in awg_client_test(e)]
         problems += awg_quick_probe_test(e)
+        problems += awg_egress_test()
     with connect_linux() as h:
         lines = linux.user_check(h, p, USER, "", seconds=3, log=print)
     print("\n".join(lines))
@@ -801,6 +802,42 @@ def tun_e2e(entry):
         eng.wait(timeout=30)
         sh("sudo ip netns del pvcli", check=False)
     return out
+
+
+def awg_egress_test():
+    """Abuse protection on AmneziaWG (pv-egress): through the tunnel a site
+    on 443 works; mail ports and private addresses are dropped by the
+    server (its pv-egress counters show it)."""
+    problems = []
+    if "pv-egress" not in sh("sudo iptables -S FORWARD", check=False):
+        return ["awg egress: no pv-egress jump in FORWARD"]
+    peer = sh("sudo ip netns exec c1 awg show awgc peers", check=False).strip().splitlines()
+    if not peer:
+        return ["awg egress: no test client"]
+    sh("sudo ip netns exec c1 awg set awgc peer %s allowed-ips 10.64.0.1/32,1.1.1.1/32,192.168.77.1/32" % peer[0])
+    for dst in ("1.1.1.1/32", "192.168.77.1/32"):
+        sh("sudo ip netns exec c1 ip route replace %s dev awgc" % dst)
+    sh("sudo iptables -Z pv-egress", check=False)
+    code = sh("sudo ip netns exec c1 curl -sk -m 10 -o /dev/null -w '%{http_code}' https://1.1.1.1/",
+              check=False).strip()
+    sh("sudo ip netns exec c1 timeout 5 bash -c '</dev/tcp/1.1.1.1/25' || true", check=False)
+    sh("sudo ip netns exec c1 ping -c 2 -W 2 192.168.77.1 || true", check=False)
+    table = sh("sudo iptables -nvxL pv-egress", check=False)
+    print(table)
+    print("through the tunnel: https://1.1.1.1 ->", code)
+    if not code.startswith(("2", "3", "4")):
+        problems.append("awg egress: a site on 443 does not work through the tunnel (%s)" % code)
+
+    def hits(pattern):
+        for line in table.splitlines():
+            if re.search(pattern, line):
+                return int(line.split()[0])
+        return -1
+    if hits(r"DROP\s+(tcp|6)\s.*dports 23,25") <= 0:
+        problems.append("awg egress: port 25 was not dropped")
+    if hits(r"DROP .*192\.168\.0\.0/16") <= 0:
+        problems.append("awg egress: a private address was not dropped")
+    return problems
 
 
 def awg_quick_probe_test(entry):

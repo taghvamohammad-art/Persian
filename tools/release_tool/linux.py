@@ -324,6 +324,69 @@ def protocol_choice(p):
     return stealth_only(p) or "both"
 
 
+# What users must not do through a server (abuse reports get a server
+# suspended): mail (spam), and the ports worms and scanners use.
+EGRESS_BLOCKED_PORTS = "23,25,135-139,445,465,587,2323"
+EGRESS_NEW_PER_SEC = 60        # new connections a second per AmneziaWG user (a scan is hundreds)
+EGRESS_NEW_BURST = 300
+
+
+def wan_net(h):
+    """The provider's network the server sits in (its /24): users may not
+    reach it (that is the provider's own infrastructure)."""
+    import ipaddress
+    cidr = h.run("ip -4 -o addr show dev $(ip route show default | awk '{print $5; exit}') "
+                 "| awk '{print $4; exit}'", check=False).strip()
+    try:
+        ip = ipaddress.ip_interface(cidr).ip
+    except ValueError:
+        return None
+    if ip.is_private:
+        return None
+    return str(ipaddress.ip_network("%s/24" % ip, strict=False))
+
+
+def egress_script(net):
+    """/etc/amnezia/amneziawg/pv-egress.sh: what AmneziaWG users may not
+    reach or do; their whole device's traffic leaves from the server, so a
+    virus or torrent on one of them is the server's abuse report."""
+    blocked = EGRESS_BLOCKED_PORTS.replace("-", ":")
+    return """#!/bin/sh
+# Persian VPN: abuse protection for AmneziaWG users (up|down <interface>)
+IF="$2"
+case "$1" in
+up)
+  iptables -N pv-egress 2>/dev/null || iptables -F pv-egress
+  for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/3 %(net)s; do
+    iptables -A pv-egress -d "$n" -j DROP
+  done
+  iptables -A pv-egress -p tcp -m multiport --dports %(blocked)s -j DROP
+  iptables -A pv-egress -p udp -m multiport --dports %(blocked)s -j DROP
+  iptables -A pv-egress -m conntrack --ctstate NEW -m hashlimit --hashlimit-above %(rate)d/sec \\
+    --hashlimit-burst %(burst)d --hashlimit-mode srcip --hashlimit-name pv-new -j DROP
+  iptables -C FORWARD -i "$IF" -j pv-egress 2>/dev/null || iptables -I FORWARD 1 -i "$IF" -j pv-egress
+  ;;
+down)
+  iptables -D FORWARD -i "$IF" -j pv-egress 2>/dev/null
+  iptables -F pv-egress 2>/dev/null
+  iptables -X pv-egress 2>/dev/null
+  ;;
+esac
+exit 0
+""" % {"net": net or "", "blocked": blocked, "rate": EGRESS_NEW_PER_SEC, "burst": EGRESS_NEW_BURST}
+
+
+EGRESS_SH = "/etc/amnezia/amneziawg/pv-egress.sh"
+
+
+def write_awg_conf(h, p):
+    """awg0.conf and its abuse protection (applied when awg0 comes up)."""
+    h.write(EGRESS_SH, egress_script(p.get("wan_net") or wan_net(h)), "700")
+    h.write("/etc/amnezia/amneziawg/awg0.conf", awg_conf(h, p), "600")
+    # a running awg0 gets it now (its PostUp runs only when it comes up)
+    h.run("ip link show awg0 >/dev/null 2>&1 && %s up awg0 || true" % EGRESS_SH, check=False)
+
+
 def xhttp_shared(p):
     return bool(p.get("xhttp_shared")) and p.get("vision_port") == 443
 
@@ -396,7 +459,8 @@ def xray_template(p):
         "routing": {"rules": [
             {"ip": ["geoip:private"], "outboundTag": "block"},
             {"protocol": ["bittorrent"], "outboundTag": "block"},
-        ]},
+            {"port": EGRESS_BLOCKED_PORTS, "outboundTag": "block"},
+        ] + ([{"ip": [p["wan_net"]], "outboundTag": "block"}] if p.get("wan_net") else [])},
     }
 
 
@@ -649,7 +713,7 @@ def sni_suspicious(name):
 
 
 NEIGHBOR_PY = r"""
-import concurrent.futures as cf, ipaddress, json, os, socket, ssl, sys, tempfile, time
+import ipaddress, json, os, random, socket, ssl, sys, tempfile, time
 
 def names_of(ip):
     # the names on the certificate it gives without a name asked (no SNI)
@@ -710,18 +774,27 @@ def main():
         return
     net = ipaddress.ip_network(me + "/24", strict=False)
     ips = [str(x) for x in net.hosts() if str(x) != me]
-    with cf.ThreadPoolExecutor(64) as ex:
-        found = dict(zip(ips, ex.map(names_of, ips)))
-    cand = []
-    for ip, names in found.items():
+    # gently: one address at a time, in random order, with a pause, and
+    # stopping as soon as a few fit. Hundreds of connections in seconds to
+    # the provider's own network look like a scan (a server was suspended).
+    random.shuffle(ips)
+    certs, ok, end = 0, [], time.time() + 110
+    for ip in ips:
+        if len(ok) >= 3 or time.time() > end:
+            break
+        names = names_of(ip)
+        time.sleep(0.35)
+        if names:
+            certs += 1
         for n in sorted(names, key=len)[:3]:
             if not any(b in n.lower() for b in BAD):
-                cand.append((ip, n))
-    with cf.ThreadPoolExecutor(32) as ex:
-        ms = list(ex.map(lambda c: fit(*c), cand))
-    ok = sorted((m, ip, n) for (ip, n), m in zip(cand, ms) if m is not None)
+                m = fit(ip, n)
+                if m is not None:
+                    ok.append((m, ip, n))
+                    break
+    ok.sort()
     print(json.dumps({"found": {"ip": ok[0][1], "name": ok[0][2], "ms": ok[0][0]} if ok else None,
-                      "certs": sum(1 for v in found.values() if v), "fit": len(ok)}))
+                      "certs": certs, "fit": len(ok)}))
 
 main()
 """ % repr(SNI_BAD_WORDS)
@@ -750,8 +823,8 @@ def ensure_neighbor(h, p, log=print):
                 return
             log("  ⚠ سایت همسایه‌ی قبلی (%s) دیگر مناسب نیست؛ جستجوی دوباره…" % n["name"])
         else:
-            log("  جستجوی سایت همسایه برای Reality (حدود ۱۵ ثانیه)…")
-        out = h.run("python3 /tmp/pv-neighbor.py %s" % ip, check=False, timeout=180)
+            log("  جستجوی سایت همسایه برای Reality (آرام، تا ۲ دقیقه)…")
+        out = h.run("python3 /tmp/pv-neighbor.py %s" % ip, check=False, timeout=240)
         try:
             r = json.loads(out.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -973,7 +1046,7 @@ def install_awg(h, p, log):
 
 def configure_awg(h, p, log):
     h.run("mkdir -p /etc/amnezia/amneziawg")
-    h.write("/etc/amnezia/amneziawg/awg0.conf", awg_conf(h, p), "600")
+    write_awg_conf(h, p)
     h.run("systemctl enable awg-quick@awg0 >/dev/null 2>&1; systemctl restart awg-quick@awg0")
     p["awg"]["public"] = h.run("echo %s | awg pubkey" % p["awg"]["priv"]).strip()
     return True
@@ -986,7 +1059,7 @@ def ensure_awg_hop(h, p, log=print):
         return False
     if not h.run("test -f /etc/amnezia/amneziawg/awg0.conf && echo Y || true").strip():
         return False
-    h.write("/etc/amnezia/amneziawg/awg0.conf", awg_conf(h, p), "600")
+    write_awg_conf(h, p)
     h.run("%s 2>/dev/null || %s" % (awg_hop_rule(p, "-C"), awg_hop_rule(p, "-A")))
     log("✓ پورت‌های جایگزین AmneziaWG: %d تا %d" % tuple(p["awg"]["hop"]))
     return True
@@ -1009,9 +1082,9 @@ H1 = %(h1)d
 H2 = %(h2)d
 H3 = %(h3)d
 H4 = %(h4)d
-PostUp = iptables -t nat -A POSTROUTING -s 10.64.0.0/10 -o %(wan)s -j MASQUERADE; iptables -A FORWARD -i %%i -j ACCEPT; iptables -A FORWARD -o %%i -j ACCEPT%(hop_up)s
-PostDown = iptables -t nat -D POSTROUTING -s 10.64.0.0/10 -o %(wan)s -j MASQUERADE; iptables -D FORWARD -i %%i -j ACCEPT; iptables -D FORWARD -o %%i -j ACCEPT%(hop_down)s
-""" % dict(p["awg"], wan=wan, hop_up=hop_up, hop_down=hop_down)
+PostUp = iptables -t nat -A POSTROUTING -s 10.64.0.0/10 -o %(wan)s -j MASQUERADE; iptables -A FORWARD -i %%i -j ACCEPT; iptables -A FORWARD -o %%i -j ACCEPT%(hop_up)s; %(egress)s up %%i
+PostDown = iptables -t nat -D POSTROUTING -s 10.64.0.0/10 -o %(wan)s -j MASQUERADE; iptables -D FORWARD -i %%i -j ACCEPT; iptables -D FORWARD -o %%i -j ACCEPT%(hop_down)s; %(egress)s down %%i
+""" % dict(p["awg"], wan=wan, hop_up=hop_up, hop_down=hop_down, egress=EGRESS_SH)
 
 
 def update_agent(h, log=print):
@@ -1261,6 +1334,7 @@ def refresh_xray_config(h, p, log=print):
             log("⚠ Reality با زیردامنه راه نیفتاد: %s" % str(e)[-300:])
     log("تنظیمات جدید Xray…")
     new = XRAY_CONF_DIR + "/template.new.json"   # Xray reads the format from the extension
+    p["wan_net"] = wan_net(h) or p.get("wan_net")
     h.write(new, json.dumps(xray_template(p), indent=1))
     test = h.run("/usr/local/bin/xray run -test -config %s 2>&1" % new, check=False)
     if "Configuration OK" not in test:
@@ -1817,6 +1891,7 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
             if not awg:
                 raise LinuxError("AmneziaWG نصب نشد، پس سرور «فقط AmneziaWG» نشد؛ Xray و تنظیمات اپ "
                                  "دست نخورد. چند دقیقه بعد دوباره «شروع / ادامه» را بزنید.")
+        p["wan_net"] = wan_net(h) or p.get("wan_net")
         h.write(XRAY_CONF_DIR + "/template.json", json.dumps(xray_template(p), indent=1))
         h.write(XRAY_CONF_DIR + "/config.json", json.dumps(xray_template(p), indent=1))
         h.run("/usr/local/bin/xray run -test -config %s/config.json" % XRAY_CONF_DIR)

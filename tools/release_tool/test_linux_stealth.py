@@ -1,4 +1,5 @@
 """The low-footprint Linux server: only Reality (Vision) and XHTTP on 443."""
+import json
 import unittest
 
 import linux
@@ -209,3 +210,47 @@ class NeighborNames(unittest.TestCase):
         self.assertEqual(linux.reality_sni(p), "shop.example-garden.com")
         # the stored name was not checked again, a search was made
         self.assertFalse(any("94.158.245.222" in c for c in h.cmds))
+
+
+class AbuseProtection(unittest.TestCase):
+    """What users may not do through a server (a provider suspended one)."""
+
+    def test_xray_blocks_mail_worm_ports_and_the_provider(self):
+        p = params(stealth=True, wan_net="94.158.245.0/24")
+        rules = linux.xray_template(p)["routing"]["rules"]
+        self.assertIn({"port": "23,25,135-139,445,465,587,2323", "outboundTag": "block"}, rules)
+        self.assertIn({"ip": ["94.158.245.0/24"], "outboundTag": "block"}, rules)
+        self.assertNotIn("wan_net", json.dumps(linux.xray_template(params(stealth=True))["routing"]))
+
+    def test_awg_egress_script(self):
+        sh = linux.egress_script("94.158.245.0/24")
+        for want in ("94.158.245.0/24", "192.168.0.0/16", "--dports 23,25,135:139,445,465,587,2323",
+                     "--hashlimit-above 60/sec", "-I FORWARD 1 -i \"$IF\" -j pv-egress", "iptables -X pv-egress"):
+            self.assertIn(want, sh)
+        p = params()
+        p["awg"].update({"priv": "K", "port": 27775, "hop": [48900, 48950]})
+
+        class H:
+            def run(self, cmd, check=True, timeout=None):
+                return "eth0"
+        conf = linux.awg_conf(H(), p)
+        self.assertIn(linux.EGRESS_SH + " up %i", conf)
+        self.assertIn(linux.EGRESS_SH + " down %i", conf)
+
+    def test_wan_net(self):
+        class H:
+            def __init__(self, out):
+                self.out = out
+
+            def run(self, cmd, check=True, timeout=None):
+                return self.out
+        self.assertEqual(linux.wan_net(H("94.158.245.206/24\n")), "94.158.245.0/24")
+        self.assertEqual(linux.wan_net(H("94.158.245.206/32")), "94.158.245.0/24")
+        self.assertIsNone(linux.wan_net(H("10.1.0.4/16")))           # private: not the provider's
+        self.assertIsNone(linux.wan_net(H("")))
+
+    def test_neighbor_search_is_gentle(self):
+        self.assertNotIn("ThreadPoolExecutor", linux.NEIGHBOR_PY)   # one address at a time
+        self.assertIn("random.shuffle(ips)", linux.NEIGHBOR_PY)
+        self.assertIn("time.sleep(0.35)", linux.NEIGHBOR_PY)
+        compile(linux.NEIGHBOR_PY, "pv-neighbor.py", "exec")
