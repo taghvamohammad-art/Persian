@@ -20,11 +20,18 @@ func main() {
 	quick := flag.Bool("quick", false, "return soon after the first protocol that works, as the app's connect does")
 	conns := flag.Int("conns", 0, "make this many requests through the pool, each a new app connection, and stop")
 	kinds := flag.String("kinds", "", "with -conns: only these protocols in the pool (comma separated)")
+	serve := flag.Int("serve", 0, "with -kinds K -socks P: run the app's client for protocol K as SOCKS on P for this many seconds")
+	socks := flag.Int("socks", 10808, "the SOCKS port for -serve")
 	flag.Parse()
 	b, err := os.ReadFile(*entry)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
+	}
+	if *serve > 0 {
+		err := pvcore.ServeSocks(string(b), *kinds, *user, *pass, *socks, *serve)
+		fmt.Printf("serve: %v\n", err)
+		return
 	}
 	if *conns > 0 {
 		var only []string

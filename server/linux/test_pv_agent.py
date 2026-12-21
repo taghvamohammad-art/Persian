@@ -270,30 +270,49 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(srv.accounting[-1][1], pa.STOP)
         self.assertEqual(agent.state["sessions"], {})
 
-    def test_reauth_cuts_a_user_whose_volume_ran_out(self):
-        """Asked again every REAUTH_EVERY: refused now (volume over) means
-        his session stops and his open connections are closed."""
+    def test_session_ended_by_user_manager_is_cut(self):
+        """User Manager ended our session (Um Limits Reached): it cannot tell
+        us, so we ask; the session stops, the user is out and cut. Never by
+        asking RADIUS again during a session (shared-users would refuse him
+        because of his own session)."""
         agent, srv = self.make({"25g00001": "abc123"})
         pa.fetch_users = lambda routers, dedicated=None: ({"25g00001": "abc123"}, "um1")
         agent.sync_users()
-        agent.state["ips"] = {"25g00001": {"5.6.7.8": 1000}}
-        cut = []
+        cut, asked = [], []
         agent.cut = lambda names, now=None: cut.append(set(names))
-        agent.xray.pending = {"25g00001": [100, 2000]}
-        agent.account(agent.collect(), now=1000)
-        self.assertEqual(len(srv.auth_seen), 1)
-        agent.xray.pending = {"25g00001": [1, 1]}
-        agent.account(agent.collect(), now=1100)
-        self.assertEqual(len(srv.auth_seen), 1)                      # not yet asked again
-        srv.users = {}                                               # User Manager now refuses him
-        agent.xray.pending = {"25g00001": [1, 1]}
-        agent.account(agent.collect(), now=1000 + pa.REAUTH_EVERY + 5)
-        self.assertEqual(len(srv.auth_seen), 2)
-        self.assertEqual(srv.accounting[-1][1], pa.STOP)
+        ended = {}
+        real = pa.closed_sessions
+        pa.closed_sessions = lambda routers, sids: (asked.append(sorted(sids)), dict(ended))[1]
+        try:
+            agent.xray.pending = {"25g00001": [100, 2000]}
+            agent.account(agent.collect(), now=1000)
+            sid = agent.state["sessions"]["25g00001"]["sid"]
+            agent.xray.pending = {"25g00001": [1, 1]}
+            agent.account(agent.collect(), now=1000 + pa.CLOSED_CHECK_EVERY)
+            self.assertEqual(asked[-1], [sid])
+            self.assertEqual(cut, [])
+            ended[sid] = "um-limits-reached"
+            agent.xray.pending = {"25g00001": [1, 1]}
+            agent.account(agent.collect(), now=1000 + 2 * pa.CLOSED_CHECK_EVERY)
+        finally:
+            pa.closed_sessions = real
         self.assertEqual(agent.state["sessions"], {})
         self.assertIn("25g00001", agent.state["blocked"])
         self.assertEqual(cut, [{"25g00001"}])
-        self.assertIn("ok_at", agent.state["radius"])
+        self.assertEqual(len(srv.auth_seen), 1)                     # RADIUS asked only at the start
+
+    def test_closed_sessions_query(self):
+        calls = []
+        real = pa.rest_post
+        pa.rest_post = lambda r, path, body, timeout=30: (calls.append((path, body)), [
+            {"acct-session-id": "a", "active": "false", "terminate-cause": "um-limits-reached"},
+            {"acct-session-id": "b", "active": "true"}])[1]
+        try:
+            self.assertEqual(pa.closed_sessions([{"url": "x"}], ["b", "a"]), {"a": "um-limits-reached"})
+            self.assertEqual(pa.closed_sessions([{"url": "x"}], []), {})
+        finally:
+            pa.rest_post = real
+        self.assertEqual(calls[0][1][".query"], ["acct-session-id=a", "acct-session-id=b", "#|"])
 
     def test_radius_unreachable_is_in_the_status(self):
         agent, srv = self.make({"25g00001": "abc123"})

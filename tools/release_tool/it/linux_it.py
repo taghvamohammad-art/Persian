@@ -495,6 +495,52 @@ def awg_only_test(params, connect_linux, ip):
     return problems
 
 
+def agent_bytes(user):
+    """What pv-agent has counted for the user's open session (sent to User Manager)."""
+    try:
+        st = json.loads(sh("sudo cat /var/lib/pv-agent/state.json", check=False) or "{}")
+    except ValueError:
+        return 0
+    s = (st.get("sessions") or {}).get(user.lower()) or {}
+    p = (st.get("pending") or {}).get(user.lower()) or [0, 0]
+    return int(s.get("in", 0)) + int(s.get("out", 0)) + int(p[0]) + int(p[1])
+
+
+def counted_test(only, kind, path, size=30_000_000):
+    """Billing: a 30 MB download through the app's own client config for
+    this protocol is counted by pv-agent (a user once downloaded 1.6 GB over
+    XHTTP and 47 MB were counted)."""
+    before = agent_bytes(USER)
+    srv = subprocess.Popen(["/tmp/pvprobe", "-entry", path, "-user", USER, "-pass", PASS, "-kinds", kind,
+                            "-socks", "10899", "-serve", "90"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        time.sleep(3)
+        got = sh("curl -s -o /dev/null -w '%%{size_download}' --max-time 70 -x socks5h://127.0.0.1:10899 "
+                 "'https://speed.cloudflare.com/__down?bytes=%d'" % size, check=False).strip()
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            srv.kill()
+    try:
+        got = int(float(got or 0))
+    except ValueError:
+        got = 0
+    counted = 0
+    for _ in range(20):                    # pv-agent counts once a round
+        time.sleep(5)
+        counted = agent_bytes(USER) - before
+        if counted >= got * 0.9:
+            break
+    print("only %s: downloaded %d bytes through %s, pv-agent counted %d" % (only, got, kind, counted))
+    if got < size * 0.9:
+        return ["only %s: the 30 MB download through %s did not finish (%d bytes)" % (only, kind, got)]
+    if counted < got * 0.9:
+        return ["only %s: BILLING: downloaded %d bytes, pv-agent counted %d" % (only, got, counted)]
+    return []
+
+
 def only_test(p, e, connect_linux, path, probe_json):
     """One protocol per address: «فقط XHTTP» and «فقط Reality-Vision» on the
     running low-footprint server (as changing it from the tool does): only
@@ -528,6 +574,8 @@ def only_test(p, e, connect_linux, path, probe_json):
                             check=False))
         if not isinstance(res.get(kind), int) or res[kind] < 0:
             problems.append("only %s: %s does not connect: %s" % (only, kind, res.get("errors", {}).get(kind)))
+        else:
+            problems += counted_test(only, kind, path)
         # an old entry with both: the other one must fail now
         with open(path, "w") as f:
             json.dump(dict(e, host="127.0.0.1"), f)

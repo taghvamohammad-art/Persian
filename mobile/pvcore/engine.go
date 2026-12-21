@@ -457,6 +457,23 @@ func ProbePool(serverJSON, user, pass string, timeoutMs int) string {
 	return fmt.Sprintf("pool: %d %v / %d %v", first, err1, second, err2)
 }
 
+// ServeSocks runs the app's own client config for one protocol of a server
+// with a SOCKS inbound on 127.0.0.1:port for the given seconds (tests: data
+// through exactly what the app sends).
+func ServeSocks(serverJSON, kind, user, pass string, port, seconds int) error {
+	cfg, err := XrayConfig(serverJSON, kind, user, pass, port)
+	if err != nil {
+		return err
+	}
+	inst, err := startXrayInstance(cfg)
+	if err != nil {
+		return err
+	}
+	defer inst.Close()
+	time.Sleep(time.Duration(seconds) * time.Second)
+	return nil
+}
+
 // ProbeConns runs the pool of the given protocols of a server (all its Xray
 // ones when kinds is empty) and makes n requests through it, each a new
 // connection from an "app", as browsing does: how many connections and how

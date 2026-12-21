@@ -47,7 +47,7 @@ ACCESS_RE = _re.compile(r"\[([\w.-]+) (?:>>|->) [^\]]*\] email: (\S+)")
 # where a user comes from (to close his connections when he may no longer be here)
 FROM_RE = _re.compile(r"from (?:tcp:|udp:)?\[?([0-9a-fA-F.:]+?)\]?:\d+ accepted .*? email: (\S+)")
 CUT_WINDOW = 900              # seconds: the addresses a user came from lately
-REAUTH_EVERY = 300            # seconds: a running session is asked about again
+CLOSED_CHECK_EVERY = 120      # seconds: User Manager asked which of our sessions it ended
 
 
 def xray_email(name, tag):
@@ -376,6 +376,48 @@ def dedicated_of(comment):
 def for_this_server(comment, dedicated):
     """dedicated: this server's reseller id, or None for a shared server."""
     return dedicated_of(comment) == (int(dedicated) if dedicated is not None else None)
+
+
+def rest_post(router, path, body, timeout=30):
+    """One REST call to a User Manager router (as users_from does)."""
+    url = urllib.parse.urlsplit(router["url"])
+    token = base64.b64encode(("%s:%s" % (router["user"], router["password"])).encode()).decode()
+    if url.scheme == "https":
+        conn = PinnedHTTPS(url.netloc, router.get("pin", ""), timeout)
+    else:
+        conn = http.client.HTTPConnection(url.netloc, timeout=timeout)
+    try:
+        conn.request("POST", url.path.rstrip("/") + "/rest" + path, body=json.dumps(body),
+                     headers={"Content-Type": "application/json", "Authorization": "Basic " + token})
+        r = conn.getresponse()
+        data = r.read()
+        if r.status != 200:
+            raise RouterError("%s: HTTP %d %s" % (router.get("name", url.netloc), r.status, data[:200]))
+        return json.loads(data or b"[]")
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise RouterError("%s: %s" % (router.get("name", url.netloc), e))
+    finally:
+        conn.close()
+
+
+def closed_sessions(routers, sids):
+    """{session id: terminate cause} of our sessions that User Manager has
+    ended itself (its limit reached, closed by hand): it cannot tell us (no
+    Disconnect-Message to this server), so we ask. One query for all."""
+    sids = sorted(sids)
+    if not sids:
+        return {}
+    q = ["acct-session-id=%s" % x for x in sids] + ["#|"] * (len(sids) - 1)
+    errors = []
+    for r in routers:
+        try:
+            rows = rest_post(r, "/user-manager/session/print",
+                             {".proplist": "acct-session-id,active,terminate-cause", ".query": q})
+            return {str(x.get("acct-session-id")): str(x.get("terminate-cause") or "")
+                    for x in rows if str(x.get("active", "true")).lower() == "false"}
+        except RouterError as e:
+            errors.append(str(e))
+    raise RouterError("; ".join(errors))
 
 
 def fetch_users(routers, dedicated=None):
@@ -1050,28 +1092,27 @@ class Agent:
                         log.warning("radius authorize %s: %s (letting the user in)", name, e)
                 s = sessions[key] = {"sid": "pv%x%s" % (int(now), secrets.token_hex(3)), "name": name,
                                      "proto": proto or "xray", "start": now, "in": 0, "out": 0, "last": now,
-                                     "started": False, "auth": now}
+                                     "started": False}
             s["in"] += up
             s["out"] += down
             s["last"] = now
         rejected = set()
+        # sessions User Manager ended itself (volume or time over): no more
+        # accounting for them, the user out and cut
+        if sessions and now - self.state.get("closed_checked", 0) >= CLOSED_CHECK_EVERY:
+            try:
+                ended = closed_sessions(self.cfg.get("routers") or [], [x["sid"] for x in sessions.values()])
+                self.state["closed_checked"] = now
+            except RouterError as e:
+                log.warning("closed sessions: %s", e)
+                ended = {}
+            for key, s in list(sessions.items()):
+                if s["sid"] in ended:
+                    log.info("User Manager ended %s's session (%s)", s["name"], ended[s["sid"]] or "?")
+                    self.block(s["name"])
+                    rejected.add(s["name"])
+                    del sessions[key]
         for key, s in list(sessions.items()):
-            # asked again every REAUTH_EVERY: a user whose volume or time ran
-            # out during the session is refused now (and cut below)
-            password = self.users.get(s["name"])
-            if password is not None and now - s.get("auth", s["start"]) >= REAUTH_EVERY \
-                    and now - s["last"] <= IDLE_STOP:
-                try:
-                    ok = self.radius.authorize(s["name"], password)
-                    self.radius_result(True, now=now)
-                    s["auth"] = now
-                    if not ok:
-                        self.block(s["name"])
-                        rejected.add(s["name"])
-                        s["last"] = now - IDLE_STOP - 1          # its Stop goes out now
-                except OSError as e:
-                    self.radius_result(False, e, now)
-                    log.warning("radius authorize %s: %s (kept)", s["name"], e)
             idle = now - s["last"] > IDLE_STOP
             kind = STOP if idle else (INTERIM if s["started"] else START)
             port = s.get("proto")
