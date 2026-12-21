@@ -48,6 +48,7 @@ ACCESS_RE = _re.compile(r"\[([\w.-]+) (?:>>|->) [^\]]*\] email: (\S+)")
 FROM_RE = _re.compile(r"from (?:tcp:|udp:)?\[?([0-9a-fA-F.:]+?)\]?:\d+ accepted .*? email: (\S+)")
 CUT_WINDOW = 900              # seconds: the addresses a user came from lately
 CLOSED_CHECK_EVERY = 120      # seconds: User Manager asked which of our sessions it ended
+SESSION_MISSING_AFTER = 300   # seconds after Start: a session User Manager does not have is over
 
 
 def xray_email(name, tag):
@@ -319,6 +320,10 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise RouterError("router certificate does not match the pin")
 
 
+PROFILES = {}            # user (lower) -> his profiles and their states, from the last user list
+LIMIT_BLOCK = 24 * 3600  # an ended session keeps the user out at most this long (or until his profiles change)
+
+
 def users_from(router, timeout=60, dedicated=None):
     """{username: password} of the users allowed right now on one router."""
     url = urllib.parse.urlsplit(router["url"])
@@ -343,7 +348,14 @@ def users_from(router, timeout=60, dedicated=None):
             conn.close()
 
     users = post("/user-manager/user/print", {".proplist": "name,password,disabled,comment"})
-    profiles = post("/user-manager/user-profile/print", {".proplist": "user,state"})
+    profiles = post("/user-manager/user-profile/print", {".proplist": ".id,user,state"})
+    # each user's profiles now: a user out for an ended session comes back
+    # as soon as these change (charged, renewed)
+    sig = {}
+    for p in profiles:
+        sig.setdefault(str(p.get("user", "")).lower(), []).append("%s:%s" % (p.get(".id"), p.get("state")))
+    PROFILES.clear()
+    PROFILES.update({u: "|".join(sorted(v)) for u, v in sig.items()})
     # a waiting profile starts on the user's first login (our RADIUS
     # Access-Request), so a newly sold user must be let in to start it
     running = {str(p.get("user", "")).lower() for p in profiles
@@ -400,24 +412,31 @@ def rest_post(router, path, body, timeout=30):
         conn.close()
 
 
-def closed_sessions(routers, sids):
-    """{session id: terminate cause} of our sessions that User Manager has
-    ended itself (its limit reached, closed by hand): it cannot tell us (no
-    Disconnect-Message to this server), so we ask. One query for all."""
+def session_states(routers, sids):
+    """What User Manager knows of our sessions: ({session id: terminate
+    cause} of those it ended itself (its limit reached, closed by hand: it
+    cannot tell us, no Disconnect-Message to this server), the ids it has at
+    all, the router's address). One query for all."""
     sids = sorted(sids)
     if not sids:
-        return {}
+        return {}, set(), None
     q = ["acct-session-id=%s" % x for x in sids] + ["#|"] * (len(sids) - 1)
     errors = []
     for r in routers:
         try:
             rows = rest_post(r, "/user-manager/session/print",
                              {".proplist": "acct-session-id,active,terminate-cause", ".query": q})
-            return {str(x.get("acct-session-id")): str(x.get("terminate-cause") or "")
-                    for x in rows if str(x.get("active", "true")).lower() == "false"}
+            ended = {str(x.get("acct-session-id")): str(x.get("terminate-cause") or "")
+                     for x in rows if str(x.get("active", "true")).lower() == "false"}
+            return ended, {str(x.get("acct-session-id")) for x in rows}, urllib.parse.urlsplit(r["url"]).hostname
         except RouterError as e:
             errors.append(str(e))
     raise RouterError("; ".join(errors))
+
+
+def closed_sessions(routers, sids):
+    """{session id: terminate cause} of our sessions User Manager ended."""
+    return session_states(routers, sids)[0]
 
 
 def fetch_users(routers, dedicated=None):
@@ -937,9 +956,14 @@ class Agent:
         """Router's list minus users User Manager rejected a short while ago,
         and, in maintenance (only-users file), everyone not listed."""
         blocked = self.state.setdefault("blocked", {})
+        ended = self.state.setdefault("ended", {})      # user -> [time, his profiles then]
         now = time.time()
         for name in [n for n, t in blocked.items() if now - t > BLOCK_RETRY]:
+            if name in ended and now - ended[name][0] < LIMIT_BLOCK \
+                    and PROFILES.get(name, ended[name][1]) == ended[name][1]:
+                continue           # User Manager ended his session and nothing changed since
             del blocked[name]
+            ended.pop(name, None)
         only = self.only_users()
         return {n: p for n, p in from_router.items()
                 if n.lower() not in blocked and (only is None or n.lower() in only)}
@@ -1101,15 +1125,25 @@ class Agent:
         # accounting for them, the user out and cut
         if sessions and now - self.state.get("closed_checked", 0) >= CLOSED_CHECK_EVERY:
             try:
-                ended = closed_sessions(self.cfg.get("routers") or [], [x["sid"] for x in sessions.values()])
+                ended, known, host = session_states(self.cfg.get("routers") or [],
+                                                    [x["sid"] for x in sessions.values()])
                 self.state["closed_checked"] = now
             except RouterError as e:
                 log.warning("closed sessions: %s", e)
-                ended = {}
+                ended, known, host = {}, None, None
             for key, s in list(sessions.items()):
+                # a session that router took our Start for but does not have
+                # (an exhausted user: it ends it at once): the same
+                if known is not None and host and s.get("acct_host") == host and s["started"] \
+                        and s["sid"] not in known and now - s["start"] >= SESSION_MISSING_AFTER:
+                    ended[s["sid"]] = "not in User Manager"
                 if s["sid"] in ended:
                     log.info("User Manager ended %s's session (%s)", s["name"], ended[s["sid"]] or "?")
                     self.block(s["name"])
+                    # out until his profiles change (a charge, a renewal), not
+                    # only BLOCK_RETRY: each return was minutes of free use
+                    self.state.setdefault("ended", {})[s["name"].lower()] = [
+                        now, PROFILES.get(s["name"].lower(), "")]
                     rejected.add(s["name"])
                     del sessions[key]
         for key, s in list(sessions.items()):
@@ -1117,7 +1151,8 @@ class Agent:
             kind = STOP if idle else (INTERIM if s["started"] else START)
             port = s.get("proto")
             try:
-                self.radius.account(kind, s["name"], s["sid"], now - s["start"], s["in"], s["out"], port=port)
+                s["acct_host"] = self.radius.account(kind, s["name"], s["sid"], now - s["start"], s["in"],
+                                                     s["out"], port=port)
                 if kind == START:
                     s["started"] = True
                     # the traffic before Start goes in the first interim update

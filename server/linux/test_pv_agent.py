@@ -8,6 +8,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -281,8 +282,8 @@ class AgentTests(unittest.TestCase):
         cut, asked = [], []
         agent.cut = lambda names, now=None: cut.append(set(names))
         ended = {}
-        real = pa.closed_sessions
-        pa.closed_sessions = lambda routers, sids: (asked.append(sorted(sids)), dict(ended))[1]
+        real = pa.session_states
+        pa.session_states = lambda routers, sids: (asked.append(sorted(sids)), (dict(ended), set(sids), "127.0.0.1"))[1]
         try:
             agent.xray.pending = {"25g00001": [100, 2000]}
             agent.account(agent.collect(), now=1000)
@@ -295,11 +296,61 @@ class AgentTests(unittest.TestCase):
             agent.xray.pending = {"25g00001": [1, 1]}
             agent.account(agent.collect(), now=1000 + 2 * pa.CLOSED_CHECK_EVERY)
         finally:
-            pa.closed_sessions = real
+            pa.session_states = real
         self.assertEqual(agent.state["sessions"], {})
         self.assertIn("25g00001", agent.state["blocked"])
         self.assertEqual(cut, [{"25g00001"}])
         self.assertEqual(len(srv.auth_seen), 1)                     # RADIUS asked only at the start
+
+    def test_session_missing_in_user_manager_is_over(self):
+        """An exhausted user: User Manager takes our Start but keeps no
+        session (and ignores the interim updates): after 5 minutes it is over."""
+        agent, srv = self.make({"25g00001": "abc123"})
+        pa.fetch_users = lambda routers, dedicated=None: ({"25g00001": "abc123"}, "um1")
+        agent.sync_users()
+        cut = []
+        agent.cut = lambda names, now=None: cut.append(set(names))
+        real = pa.session_states
+        pa.session_states = lambda routers, sids: ({}, set(), "127.0.0.1")
+        try:
+            for t in (1000, 1000 + pa.CLOSED_CHECK_EVERY, 1000 + 2 * pa.CLOSED_CHECK_EVERY):
+                agent.xray.pending = {"25g00001": [1000, 1000]}
+                agent.account(agent.collect(), now=t)
+                if t - 1000 < pa.SESSION_MISSING_AFTER:
+                    self.assertEqual(cut, [])
+            agent.xray.pending = {"25g00001": [1, 1]}
+            agent.account(agent.collect(), now=1000 + 3 * pa.CLOSED_CHECK_EVERY)
+            self.assertEqual(cut, [{"25g00001"}])
+            # another router answered the query (the accounting went elsewhere): never
+            agent2, srv2 = self.make({"25g00002": "x"})
+            pa.fetch_users = lambda routers, dedicated=None: ({"25g00002": "x"}, "um1")
+            agent2.sync_users()
+            cut2 = []
+            agent2.cut = lambda names, now=None: cut2.append(set(names))
+            pa.session_states = lambda routers, sids: ({}, set(), "10.9.9.9")
+            for t in range(1000, 2000, 120):
+                agent2.xray.pending = {"25g00002": [1000, 1000]}
+                agent2.account(agent2.collect(), now=t)
+            self.assertEqual(cut2, [])
+        finally:
+            pa.session_states = real
+
+    def test_ended_user_stays_out_until_his_profiles_change(self):
+        agent, srv = self.make({})
+        users = {"25g00001": "a"}
+        pa.fetch_users = lambda routers, dedicated=None: (dict(users), "um1")
+        pa.PROFILES.clear()
+        pa.PROFILES["25g00001"] = "*1:running"
+        t0 = time.time()
+        agent.state["blocked"] = {"25g00001": t0 - pa.BLOCK_RETRY - 10}
+        agent.state["ended"] = {"25g00001": [t0 - pa.BLOCK_RETRY - 10, "*1:running"]}
+        self.assertEqual(agent.allowed_now(users), {})                  # nothing changed: still out
+        pa.PROFILES["25g00001"] = "*1:used|*2:waiting"                  # charged
+        self.assertEqual(agent.allowed_now(users), users)
+        self.assertNotIn("25g00001", agent.state["ended"])
+        # a plain RADIUS rejection: the short retry as before
+        agent.state["blocked"] = {"25g00001": t0 - pa.BLOCK_RETRY - 10}
+        self.assertEqual(agent.allowed_now(users), users)
 
     def test_closed_sessions_query(self):
         calls = []
