@@ -823,7 +823,9 @@ def awg_egress_test():
     fwd = sh("sudo iptables -nvxL FORWARD", check=False)
     print(fwd)
     print(sh("sudo iptables -t nat -nvxL POSTROUTING; sysctl net.ipv4.ip_forward", check=False))
-    sh("sudo ip netns exec c1 timeout 5 bash -c '</dev/tcp/1.1.1.1/25' || true", check=False)
+    # a "virus" sending mail: 40 tries, each dropped and logged (2 a second at most)
+    sh("for i in $(seq 40); do sudo ip netns exec c1 timeout 0.4 bash -c '</dev/tcp/1.1.1.1/25' "
+       "2>/dev/null; done; true", check=False, timeout=120)
     sh("sudo ip netns exec c1 ping -c 2 -W 2 192.168.77.1 || true", check=False)
     table = sh("sudo iptables -nvxL pv-egress", check=False)
     print(table)
@@ -842,10 +844,23 @@ def awg_egress_test():
             if re.search(pattern, line):
                 return int(line.split()[0])
         return -1
-    if hits(r"DROP\s+(tcp|6)\s.*dports 23,25") <= 0:
+    if hits(r"pv-x-mail\s") <= 0:
         problems.append("awg egress: port 25 was not dropped")
     if hits(r"DROP .*192\.168\.0\.0/16") <= 0:
         problems.append("awg egress: a private address was not dropped")
+    # pv-agent tells who it was (status "abuse", the bot's alert)
+    abuse = {}
+    for _ in range(18):
+        time.sleep(5)
+        try:
+            abuse = json.loads(sh("sudo cat /var/lib/pv-agent/status.json", check=False) or "{}").get("abuse") or {}
+        except ValueError:
+            abuse = {}
+        if abuse.get(USER.lower(), {}).get("mail", 0) >= 20:
+            break
+    print("status abuse:", abuse)
+    if abuse.get(USER.lower(), {}).get("mail", 0) < 20:
+        problems.append("awg egress: pv-agent did not report the user's mail tries: %s" % abuse)
     return problems
 
 

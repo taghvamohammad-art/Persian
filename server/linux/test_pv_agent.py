@@ -495,3 +495,35 @@ class SpeedTests(unittest.TestCase):
             out = w.round(t + 6 * 3600 + k * 60, background=False)
         self.assertLess(out["همراه اول"]["kbps"], 1050)              # shown as it is
         self.assertIsNone(out["همراه اول"]["slow_since"])            # but one user: no alert
+
+
+class AbuseWatchTests(unittest.TestCase):
+    """Who did what the server drops (the bot tells the admin)."""
+
+    def test_kinds(self):
+        self.assertEqual(pa.abuse_kind("1.2.3.4", 25), "mail")
+        self.assertEqual(pa.abuse_kind("1.2.3.4", "445"), "worm")
+        self.assertEqual(pa.abuse_kind("94.158.245.9", 443, "94.158.245.0/24"), "provider")
+        self.assertIsNone(pa.abuse_kind("192.168.1.1", 443))          # the phone's home network
+        self.assertEqual(pa.abuse_kind("tracker.example.org", 6881), "torrent")
+
+    def test_xray_and_awg_counted_over_the_window(self):
+        state = {"abuse_cursor": None}
+        journal = ("kernel: pv-egress:mail IN=awg0 OUT=eth0 SRC=10.64.1.2 DST=1.2.3.4 PROTO=TCP DPT=25\n" * 15
+                   + "kernel: pv-egress:rate IN=awg0 OUT=eth0 SRC=10.64.9.9 DST=5.6.7.8 PROTO=UDP DPT=53\n"
+                   + "-- cursor: s=abc\n")
+        w = pa.AbuseWatch(state, "94.158.245.0/24", journal=lambda cursor: journal)
+        log = ("2026/12/21 10:00:00 from tcp:5.6.7.8:1234 accepted tcp:1.2.3.4:25 "
+               "[vless-vision -> block] email: 25g00001\n") * 10 + \
+              ("2026/12/21 10:00:00 from tcp:5.6.7.8:1234 accepted tcp:192.168.1.1:80 "
+               "[vless-xhttp -> block] email: 25g00002\n") * 50
+        now = 1_800_000_000
+        w.from_access_log(log, now)
+        w.from_kernel({"10.64.1.2": "25G00001", "10.64.9.9": "other"}, now)
+        self.assertEqual(state["abuse_cursor"], "s=abc")
+        rep = w.report(now + 60)
+        self.assertEqual(rep, {"25g00001": {"mail": 25}})              # 10 Xray + 15 AmneziaWG
+        self.assertNotIn("25g00002", rep)                              # home network: not counted
+        self.assertNotIn("other", rep)                                 # 1: under the minimum
+        self.assertEqual(w.report(now + pa.ABUSE_WINDOW + 1), {})     # the window passed
+        self.assertNotIn("abuse", state.get("abuse", {}))

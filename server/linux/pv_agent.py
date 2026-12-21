@@ -56,6 +56,106 @@ def split_email(email):
     name, sep, tag = email.lower().rpartition("@")
     return (name, tag) if sep and name else (email.lower(), "xray")
 ACCESS_LOG = "/var/log/xray/access.log"
+
+# ---------------------------------------------------------------- abuse watch
+# Users whose device does what gets a server suspended (a virus sending
+# mail, scanning, a worm; torrents): the server already drops it (Xray's
+# block rules, AmneziaWG's pv-egress), this tells the bot who it was.
+# Xray: access-log lines routed to "block"; AmneziaWG: kernel log lines of
+# pv-egress (logged at most 2 a second per user).
+# 2026/12/21 10:00:00 from tcp:5.6.7.8:1234 accepted tcp:1.2.3.4:25 [vless-vision -> block] email: 25g00001
+BLOCK_RE = _re.compile(r"accepted (?:tcp|udp):(\S+):(\d+) \[[\w.-]+ (?:>>|->) block\] email: (\S+)")
+# ... pv-egress:mail IN=awg0 OUT=eth0 SRC=10.64.12.34 DST=1.2.3.4 ... DPT=25 ...
+EGRESS_RE = _re.compile(r"pv-egress:(\w+) .*?SRC=([\d.]+)")
+ABUSE_WINDOW = 600            # seconds counted
+ABUSE_REPORT_MIN = 20         # this many in the window: the user is in the status (the bot tells the admin)
+MAIL_PORTS = {25, 465, 587}
+WORM_PORTS = {23, 135, 136, 137, 138, 139, 445, 2323}
+
+
+def abuse_kind(host, port, wan_net=None):
+    """What a blocked connection was: mail, worm, provider (the server's
+    own network), torrent, or None (a private address: phones look for
+    their home network; not counted)."""
+    import ipaddress
+    port = int(port)
+    if port in MAIL_PORTS:
+        return "mail"
+    if port in WORM_PORTS:
+        return "worm"
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return "torrent"                     # a name: only the bittorrent rule blocks those
+    if wan_net:
+        try:
+            if ip in ipaddress.ip_network(wan_net, strict=False):
+                return "provider"
+        except ValueError:
+            pass
+    if ip.is_private or ip.is_multicast or ip.is_link_local:
+        return None
+    return "torrent"
+
+
+class AbuseWatch:
+    """Counts per user and kind over the last ABUSE_WINDOW seconds."""
+
+    def __init__(self, state, wan_net=None, journal=None):
+        self.state = state
+        self.wan_net = wan_net
+        self.journal = journal or self._journal
+
+    def _journal(self, cursor):
+        cmd = ["journalctl", "-k", "-o", "cat", "--no-pager", "--show-cursor", "--grep", "pv-egress:"]
+        cmd += ["--after-cursor", cursor] if cursor else ["--since", "-2min"]
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=20).stdout
+        return out
+
+    def add(self, user, kind, now, n=1):
+        if not user or not kind:
+            return
+        rows = self.state.setdefault("abuse", {}).setdefault(user.lower(), {}).setdefault(kind, [])
+        if rows and now - rows[-1][0] < 60:
+            rows[-1][1] += n
+        else:
+            rows.append([int(now), n])
+
+    def from_access_log(self, text, now):
+        for m in BLOCK_RE.finditer(text):
+            self.add(split_email(m.group(3))[0], abuse_kind(m.group(1), m.group(2), self.wan_net), now)
+
+    def from_kernel(self, users_by_ip, now):
+        try:
+            out = self.journal(self.state.get("abuse_cursor"))
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        for line in out.splitlines():
+            if line.startswith("-- cursor:"):
+                self.state["abuse_cursor"] = line.split(":", 1)[1].strip()
+                continue
+            m = EGRESS_RE.search(line)
+            if m:
+                self.add(users_by_ip.get(m.group(2)), m.group(1), now)
+
+    def report(self, now):
+        """{user: {kind: count}} of the users at or over ABUSE_REPORT_MIN."""
+        out = {}
+        abuse = self.state.setdefault("abuse", {})
+        for user in list(abuse):
+            kinds = {}
+            for kind in list(abuse[user]):
+                rows = [r for r in abuse[user][kind] if now - r[0] < ABUSE_WINDOW]
+                if rows:
+                    abuse[user][kind] = rows
+                    kinds[kind] = sum(r[1] for r in rows)
+                else:
+                    del abuse[user][kind]
+            if not abuse[user]:
+                del abuse[user]
+            elif max(kinds.values()) >= ABUSE_REPORT_MIN:
+                out[user] = kinds
+        return out
 STATUS_FILE = "/var/lib/pv-agent/status.json"
 ONLINE_WINDOW = 180      # a user seen in the last 3 minutes counts as connected
 # ...with real use, not only the app's probes (a probe of another server, or
@@ -769,6 +869,7 @@ class Agent:
         self.users = {}              # what the servers currently let in
         self.first = True
         self.speed = SpeedWatch(state=self.state) if cfg.get("speed", True) else None
+        self.abuse = AbuseWatch(self.state, cfg.get("wan_net"))
 
     def _load(self):
         try:
@@ -950,6 +1051,10 @@ class Agent:
                 f.truncate()
         except OSError:
             text = ""
+        try:
+            self.abuse.from_access_log(text, now)
+        except Exception as e:   # noqa: BLE001 - the users come first
+            log.warning("abuse watch: %s", e)
         for m in ACCESS_RE.finditer(text):
             key = "%s|%s" % (split_email(m.group(2))[0], m.group(1))
             hit = seen.setdefault(key, [now, 0])
@@ -1006,6 +1111,13 @@ class Agent:
             status["dedicated"] = int(self.cfg["dedicated"])
         # what this server offers (the bot shows it)
         status["protocols"] = sorted(getattr(self.xray, "inbounds", None) or {}) + (["amneziawg"] if self.awg else [])
+        try:
+            if self.awg:
+                by_ip = {addr.split("/")[0]: name for name, addr in getattr(self, "awg_peers", {}).values()}
+                self.abuse.from_kernel(by_ip, now)
+            status["abuse"] = self.abuse.report(now)
+        except Exception as e:   # noqa: BLE001 - the users come first
+            log.warning("abuse watch: %s", e)
         if self.speed:
             try:
                 status["isp"] = self.speed.round(now)

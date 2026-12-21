@@ -224,8 +224,10 @@ class AbuseProtection(unittest.TestCase):
 
     def test_awg_egress_script(self):
         sh = linux.egress_script("94.158.245.0/24")
-        for want in ("94.158.245.0/24", "192.168.0.0/16", "--dports 23,25,135:139,445,465,587,2323",
-                     "--hashlimit-above 60/sec", "-I FORWARD 1 -i \"$IF\" -j pv-egress", "iptables -X pv-egress"):
+        for want in ("94.158.245.0/24\" -j pv-x-provider", "192.168.0.0/16", "--dports 25,465,587 -j pv-x-mail",
+                     "--dports 23,135:139,445,2323 -j pv-x-worm", "--hashlimit-above 60/sec",
+                     "-j pv-x-rate", '--log-prefix "pv-egress:$k "', "-I FORWARD 1 -i \"$IF\" -j pv-egress",
+                     "iptables -X pv-egress", "iptables -X pv-x-$k"):
             self.assertIn(want, sh)
         p = params()
         p["awg"].update({"priv": "K", "port": 27775, "hop": [48900, 48950]})

@@ -350,30 +350,43 @@ def egress_script(net):
     """/etc/amnezia/amneziawg/pv-egress.sh: what AmneziaWG users may not
     reach or do; their whole device's traffic leaves from the server, so a
     virus or torrent on one of them is the server's abuse report."""
-    blocked = EGRESS_BLOCKED_PORTS.replace("-", ":")
     return """#!/bin/sh
 # Persian VPN: abuse protection for AmneziaWG users (up|down <interface>)
 IF="$2"
 case "$1" in
 up)
   iptables -N pv-egress 2>/dev/null || iptables -F pv-egress
-  for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/3 %(net)s; do
+  # dropped and logged (at most 2 a second per user): pv-agent tells the bot who
+  for k in mail worm provider rate; do
+    iptables -N pv-x-$k 2>/dev/null || iptables -F pv-x-$k
+    iptables -A pv-x-$k -m hashlimit --hashlimit-upto 2/sec --hashlimit-burst 10 --hashlimit-mode srcip \\
+      --hashlimit-name pv-log-$k -j LOG --log-prefix "pv-egress:$k "
+    iptables -A pv-x-$k -j DROP
+  done
+  for n in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 224.0.0.0/3; do
     iptables -A pv-egress -d "$n" -j DROP
   done
-  iptables -A pv-egress -p tcp -m multiport --dports %(blocked)s -j DROP
-  iptables -A pv-egress -p udp -m multiport --dports %(blocked)s -j DROP
+  [ -n "%(net)s" ] && iptables -A pv-egress -d "%(net)s" -j pv-x-provider
+  iptables -A pv-egress -p tcp -m multiport --dports %(mail)s -j pv-x-mail
+  iptables -A pv-egress -p tcp -m multiport --dports %(worm)s -j pv-x-worm
+  iptables -A pv-egress -p udp -m multiport --dports %(worm)s -j pv-x-worm
   iptables -A pv-egress -m conntrack --ctstate NEW -m hashlimit --hashlimit-above %(rate)d/sec \\
-    --hashlimit-burst %(burst)d --hashlimit-mode srcip --hashlimit-name pv-new -j DROP
+    --hashlimit-burst %(burst)d --hashlimit-mode srcip --hashlimit-name pv-new -j pv-x-rate
   iptables -C FORWARD -i "$IF" -j pv-egress 2>/dev/null || iptables -I FORWARD 1 -i "$IF" -j pv-egress
   ;;
 down)
   iptables -D FORWARD -i "$IF" -j pv-egress 2>/dev/null
   iptables -F pv-egress 2>/dev/null
   iptables -X pv-egress 2>/dev/null
+  for k in mail worm provider rate; do
+    iptables -F pv-x-$k 2>/dev/null
+    iptables -X pv-x-$k 2>/dev/null
+  done
   ;;
 esac
 exit 0
-""" % {"net": net or "", "blocked": blocked, "rate": EGRESS_NEW_PER_SEC, "burst": EGRESS_NEW_BURST}
+""" % {"net": net or "", "mail": "25,465,587", "worm": "23,135:139,445,2323",
+       "rate": EGRESS_NEW_PER_SEC, "burst": EGRESS_NEW_BURST}
 
 
 EGRESS_SH = "/etc/amnezia/amneziawg/pv-egress.sh"
@@ -1919,6 +1932,8 @@ def setup_linux(connect_linux, um_routers, name, public_ip, params=None, log=pri
                      "inbounds": agent_inbounds(p)},
             "interval": p.get("interval", 60),
         }
+        if p.get("wan_net"):
+            agent_cfg["wan_net"] = p["wan_net"]       # blocked connections there are "provider"
         if awg:
             agent_cfg["awg"] = {"iface": "awg0", "static": dict(p["awg"].get("static") or {})}
         if p.get("dedicated") is not None:
