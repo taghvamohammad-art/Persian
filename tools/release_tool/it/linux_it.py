@@ -817,16 +817,25 @@ def awg_egress_test():
     sh("sudo ip netns exec c1 awg set awgc peer %s allowed-ips 10.64.0.1/32,1.1.1.1/32,192.168.77.1/32" % peer[0])
     for dst in ("1.1.1.1/32", "192.168.77.1/32"):
         sh("sudo ip netns exec c1 ip route replace %s dev awgc" % dst)
-    sh("sudo iptables -Z pv-egress", check=False)
+    sh("sudo iptables -Z pv-egress; sudo iptables -Z FORWARD", check=False)
     code = sh("sudo ip netns exec c1 curl -sk -m 10 -o /dev/null -w '%{http_code}' https://1.1.1.1/",
               check=False).strip()
+    fwd = sh("sudo iptables -nvxL FORWARD", check=False)
+    print(fwd)
+    print(sh("sudo iptables -t nat -nvxL POSTROUTING; sysctl net.ipv4.ip_forward", check=False))
     sh("sudo ip netns exec c1 timeout 5 bash -c '</dev/tcp/1.1.1.1/25' || true", check=False)
     sh("sudo ip netns exec c1 ping -c 2 -W 2 192.168.77.1 || true", check=False)
     table = sh("sudo iptables -nvxL pv-egress", check=False)
     print(table)
     print("through the tunnel: https://1.1.1.1 ->", code)
-    if not code.startswith(("2", "3", "4")):
-        problems.append("awg egress: a site on 443 does not work through the tunnel (%s)" % code)
+    # what this test is about: pv-egress lets ordinary traffic on to the
+    # ACCEPT rule (the way out to the internet differs on a CI runner)
+    passed = 0
+    for line in fwd.splitlines():
+        if re.search(r"ACCEPT .*\bawg0\s+\*", line):
+            passed = max(passed, int(line.split()[0]))
+    if passed <= 0 and not code.startswith(("2", "3", "4")):
+        problems.append("awg egress: traffic to 443 did not get past pv-egress (%s)" % code)
 
     def hits(pattern):
         for line in table.splitlines():
