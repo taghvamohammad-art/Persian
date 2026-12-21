@@ -444,6 +444,56 @@ def stealth_test(params, connect_linux, ip, probe_json):
     if not isinstance(res.get("vless-xhttp-reality"), int) or res["vless-xhttp-reality"] < 0:
         problems.append("quick probe left XHTTP out: %s" % out[-300:])
     problems += footprint_test(e, path)
+    problems += only_test(p, e, connect_linux, path, probe_json)
+    return problems
+
+
+def only_test(p, e, connect_linux, path, probe_json):
+    """One protocol per address: «فقط XHTTP» and «فقط Reality-Vision» on the
+    running low-footprint server (as changing it from the tool does): only
+    that one is offered, connects, and the other does not; then both again."""
+    import linux
+    problems = []
+    for only, kind, other in (("xhttp", "vless-xhttp-reality", "vless-reality-vision"),
+                              ("vision", "vless-reality-vision", "vless-xhttp-reality")):
+        q = dict(p, only=only)
+        h = connect_linux()
+        try:
+            q = linux.refresh_xray_config(h, q, log=print)
+        except Exception as ex:   # noqa: BLE001
+            problems.append("only %s: refresh: %s" % (only, ex))
+            continue
+        finally:
+            h.close() if hasattr(h, "close") else None
+        entry = linux.server_entry(e["name"], e["host"], q)
+        if [x["type"] for x in entry["protocols"]] != [kind]:
+            problems.append("only %s: entry %s" % (only, [x["type"] for x in entry["protocols"]]))
+        time.sleep(8)
+        tcp = sh("ss -ltnp | grep xray || true", check=False)
+        if set(re.findall(r":(\d+)\s", tcp)) - {"443", "10085"}:
+            problems.append("only %s: Xray listens on %s" % (only, tcp))
+        status = sh("cat /var/lib/pv-agent/status.json 2>/dev/null || true", check=False)
+        print("status protocols:", re.findall(r'"protocols": \[[^]]*\]', status))
+        # the app's entry: what is offered connects
+        with open(path, "w") as f:
+            json.dump(dict(entry, host="127.0.0.1"), f)
+        res = probe_json(sh("/tmp/pvprobe -entry %s -user %s -pass %s -timeout 10000" % (path, USER, PASS),
+                            check=False))
+        if not isinstance(res.get(kind), int) or res[kind] < 0:
+            problems.append("only %s: %s does not connect: %s" % (only, kind, res.get("errors", {}).get(kind)))
+        # an old entry with both: the other one must fail now
+        with open(path, "w") as f:
+            json.dump(dict(e, host="127.0.0.1"), f)
+        res = probe_json(sh("/tmp/pvprobe -entry %s -user %s -pass %s -timeout 8000" % (path, USER, PASS),
+                            check=False))
+        if isinstance(res.get(other), int) and res[other] >= 0:
+            problems.append("only %s: %s still connects" % (only, other))
+        print("only %s: %s" % (only, res))
+    h = connect_linux()
+    try:
+        linux.refresh_xray_config(h, dict(p), log=print)      # both again for what follows
+    except Exception as ex:   # noqa: BLE001
+        problems.append("back to both: %s" % ex)
     return problems
 
 

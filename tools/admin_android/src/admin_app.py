@@ -1923,7 +1923,9 @@ class NewServerPage:
         self.domain = ltr_field("دامنه (Cloudflare؛ خالی = بدون CDN)")
         self.cf_token = ltr_field("توکن Cloudflare", password=True)
         self.chk_bot = ft.Checkbox(label="بات روی سرور قدیم متوقف شود (اگر در دسترس است)", value=True)
-        self.chk_stealth = ft.Checkbox(label="سرور کم‌ردپا: فقط Reality و XHTTP روی 443", value=True)
+        # which protocols the server runs (one per address shows which one gets it blocked)
+        self.chk_stealth = ft.Dropdown(label="پروتکل‌ها", value="both",
+                                       options=[ft.dropdown.Option(k, label) for k, label, _, _ in linux.PROTOCOL_CHOICES])
         self.dedicated = ft.TextField(label="اختصاصی برای ریسلر کد (خالی = اشتراکی)",
                                       keyboard_type=ft.KeyboardType.NUMBER)
         self.chk_replace = ft.Checkbox(label="جایگزین سرور قبلی همین ریسلر", value=True)
@@ -1970,6 +1972,7 @@ class NewServerPage:
                 self.domain.value = p["domain"]
             if (p or {}).get("cf_token"):
                 self.cf_token.value = p["cf_token"]
+            self.chk_stealth.value = linux.protocol_choice(p) if p else "both"
         if update:
             self.app.page.update()
 
@@ -2000,7 +2003,7 @@ class NewServerPage:
         if tgt.get("role") != "linux":
             return await self.app.info("خطا", "نقش این سرور در «سرورها» باید «سرور لینوکس» باشد.")
         params = st.decrypt_blob(tgt.get("params")) or {}
-        err = linux.form_params(params, self.domain.value, self.cf_token.value, self.chk_stealth.value,
+        err = linux.form_params(params, self.domain.value, self.cf_token.value, self.chk_stealth.value or "both",
                                 self.dedicated.value)
         if err:
             return await self.app.info("خطا", err)

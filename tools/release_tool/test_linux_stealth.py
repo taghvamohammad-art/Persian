@@ -29,6 +29,38 @@ class Stealth(unittest.TestCase):
         self.assertTrue(e["stealth"])
         self.assertEqual(linux.agent_inbounds(p), {"vless-vision": "vless-vision", "vless-xhttp": "vless"})
 
+    def test_only_xhttp(self):
+        p = params(stealth=True, only="xhttp", vision_port=443)
+        t = linux.xray_template(p)
+        self.assertEqual([ib["tag"] for ib in t["inbounds"]], ["vless-xhttp"])
+        x = t["inbounds"][0]
+        self.assertEqual(x["port"], 443)                           # Reality + XHTTP directly on 443
+        self.assertEqual(x["streamSettings"]["security"], "reality")
+        e = linux.server_entry("s1", "1.2.3.4", p)
+        self.assertEqual([(x["type"], x["port"]) for x in e["protocols"]], [("vless-xhttp-reality", 443)])
+        self.assertEqual(linux.agent_inbounds(p), {"vless-xhttp": "vless"})
+        self.assertEqual(linux.protocol_choice(p), "xhttp")
+
+    def test_only_vision(self):
+        p = params(stealth=True, only="vision", vision_port=443)
+        t = linux.xray_template(p)
+        self.assertEqual([ib["tag"] for ib in t["inbounds"]], ["vless-vision"])
+        self.assertNotIn("fallbacks", t["inbounds"][0]["settings"])  # nothing behind it
+        e = linux.server_entry("s1", "1.2.3.4", p)
+        self.assertEqual([(x["type"], x["port"]) for x in e["protocols"]], [("vless-reality-vision", 443)])
+        self.assertEqual(linux.agent_inbounds(p), {"vless-vision": "vless-vision"})
+
+    def test_form_choice(self):
+        p = {}
+        for choice, stealth, only in (("xhttp", True, "xhttp"), ("vision", True, "vision"),
+                                      ("both", True, None), ("full", False, None), (True, True, None)):
+            self.assertIsNone(linux.form_params(p, "", "", choice, ""))
+            self.assertEqual((p["stealth"], p.get("only")), (stealth, only), choice)
+        self.assertIn("پروتکل", linux.form_params(p, "", "", "nope", ""))
+        self.assertIn("فقط با XHTTP", linux.form_summary(dict(stealth=True, only="xhttp"))[0])
+        # "only" means nothing on a full server
+        self.assertIsNone(linux.stealth_only({"stealth": False, "only": "xhttp"}))
+
     def test_normal_server_unchanged(self):
         p = params()
         tags = [ib["tag"] for ib in linux.xray_template(p)["inbounds"]]

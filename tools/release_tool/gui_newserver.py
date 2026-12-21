@@ -103,9 +103,14 @@ class NewServerPage(RouterPage):
         self.chk_bot = QCheckBox("بات روی سرور قدیم متوقف شود (اگر در دسترس است)")
         self.chk_bot.setChecked(True)
         orow.addWidget(self.chk_bot)
-        self.chk_stealth = QCheckBox("سرور کم‌ردپا: فقط Reality و XHTTP روی 443 (بدون UDP، AmneziaWG، CDN)")
-        self.chk_stealth.setChecked(True)
-        self.chk_stealth.setToolTip("دیرتر شناسایی می‌شود: از بیرون فقط یک سایت HTTPS معمولی است.")
+        # which protocols the server runs (one per address shows which one gets it blocked)
+        self.chk_stealth = QComboBox()
+        for key, label, _, _ in linux.PROTOCOL_CHOICES:
+            self.chk_stealth.addItem("پروتکل: " + label, key)
+        self.chk_stealth.setToolTip("کم‌ردپا دیرتر شناسایی می‌شود: از بیرون فقط یک سایت HTTPS معمولی است.\n"
+                                    "«فقط XHTTP» یا «فقط Reality-Vision»: یک پروتکل روی این IP، برای اینکه\n"
+                                    "معلوم شود کدام پروتکل باعث بسته شدن IP می‌شود. روی سرور موجود هم\n"
+                                    "با «شروع / ادامه» عوض می‌شود.")
         orow.addWidget(self.chk_stealth)
         self.dedicated = QLineEdit()
         self.dedicated.setPlaceholderText("اختصاصی برای ریسلر کد (خالی = اشتراکی)")
@@ -188,6 +193,8 @@ class NewServerPage(RouterPage):
             if (p or {}).get("cf_token"):
                 self.cf_token.setText(p["cf_token"])
             self.extra.setText(" ".join((p or {}).get("extra_ips") or []))
+            i = self.chk_stealth.findData(linux.protocol_choice(p) if p else "both")
+            self.chk_stealth.setCurrentIndex(max(i, 0))
         # domain and token are the same for every server: the last ones used fill empty fields
         if not self.domain.text().strip() or not self.cf_token.text().strip():
             for o in self.settings.routers:
@@ -248,7 +255,7 @@ class NewServerPage(RouterPage):
             if ip != new_ip and ip not in extra:
                 extra.append(ip)
         params = st.decrypt_blob(tgt.get("params")) or {}
-        err = linux.form_params(params, self.domain.text(), self.cf_token.text(), self.chk_stealth.isChecked(),
+        err = linux.form_params(params, self.domain.text(), self.cf_token.text(), self.chk_stealth.currentData(),
                                 self.dedicated.text(), extra)
         if err:
             return self.fail(err)

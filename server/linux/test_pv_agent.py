@@ -310,6 +310,7 @@ class AgentTests(unittest.TestCase):
         st = agent.write_status(1000)
         self.assertEqual(st["by_protocol"], {"vless-vision": 2, "hy2": 1})
         self.assertEqual(st["users_online"], 3)
+        self.assertEqual(st["protocols"], [])                             # FakeXray: none known
         self.assertEqual(os.path.getsize(log_path), 0)                    # emptied after reading
         with open(agent.cfg["status_file"]) as f:
             self.assertEqual(json.load(f)["by_protocol"]["hy2"], 1)

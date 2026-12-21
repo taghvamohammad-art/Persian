@@ -77,6 +77,7 @@ def server_name(target):
 
 
 def form_params(params, domain, cf_token, stealth, dedicated, extra_ips=None):
+    """stealth: True/False as before, or a PROTOCOL_CHOICES key."""
     """Puts the form's fields into a server's params (in place).
     Returns an error to show, or None. dedicated: the reseller code as
     typed ("" = a shared server)."""
@@ -95,7 +96,15 @@ def form_params(params, domain, cf_token, stealth, dedicated, extra_ips=None):
     params["cf_token"] = (cf_token or "").strip()
     if extra_ips is not None:
         params["extra_ips"] = list(extra_ips)
-    params["stealth"] = bool(stealth)
+    choice = {True: "both", False: "full"}.get(stealth, stealth)
+    found = [c for c in PROTOCOL_CHOICES if c[0] == choice]
+    if not found:
+        return "انتخاب پروتکل شناخته نشد: %s" % stealth
+    params["stealth"] = found[0][2]
+    if found[0][3]:
+        params["only"] = found[0][3]
+    else:
+        params.pop("only", None)
     if dedicated:
         params["dedicated"] = int(dedicated)
     else:
@@ -109,7 +118,10 @@ def form_summary(params):
     if params.get("dedicated") is not None:
         lines.append("سرور اختصاصی ریسلر کد %d: فقط یوزرهای او، و آن‌ها فقط همین سرور (بدون SSTP)"
                      % params["dedicated"])
-    lines.append("نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent" if stealth(params) else
+    only = stealth_only(params)
+    lines.append(("نصب Xray فقط با %s روی پورت 443 (یک پروتکل روی این آدرس) و pv-agent"
+                  % {"xhttp": "XHTTP", "vision": "Reality-Vision"}[only]) if only else
+                 "نصب Xray فقط با Reality و XHTTP روی پورت 443 (سرور کم‌ردپا) و pv-agent" if stealth(params) else
                  "نصب Xray (Reality، XHTTP، Hysteria2، Shadowsocks، CDN)، AmneziaWG با پورت‌های جایگزین و pv-agent")
     return lines
 
@@ -280,12 +292,45 @@ def stealth(p):
     return bool(p.get("stealth"))
 
 
+# the protocols a server can run (the «سرور لینوکس» form): label, stealth, only
+PROTOCOL_CHOICES = [
+    ("both", "Reality و XHTTP روی 443 (کم‌ردپا)", True, None),
+    ("xhttp", "فقط XHTTP روی 443", True, "xhttp"),
+    ("vision", "فقط Reality-Vision روی 443", True, "vision"),
+    ("full", "همه‌ی پروتکل‌ها (کامل)", False, None),
+]
+
+
+def stealth_only(p):
+    """On a low-footprint server: "xhttp" or "vision" when only that one
+    runs (one protocol per address: which one gets an address blocked shows),
+    None for both."""
+    only = p.get("only") if stealth(p) else None
+    return only if only in ("xhttp", "vision") else None
+
+
+def protocol_choice(p):
+    """The form's choice for a server's params."""
+    if not stealth(p):
+        return "full"
+    return stealth_only(p) or "both"
+
+
 def xhttp_shared(p):
     return bool(p.get("xhttp_shared")) and p.get("vision_port") == 443
 
 
 def xhttp_public_port(p):
     return p["vision_port"] if xhttp_shared(p) or stealth(p) else p["xhttp_port"]
+
+
+def kept_types(p):
+    """The protocol types a low-footprint server offers (None: not one)."""
+    if not stealth(p):
+        return None
+    only = stealth_only(p)
+    return {"xhttp": ["vless-xhttp-reality"], "vision": ["vless-reality-vision"]}.get(
+        only, ["vless-reality-vision", "vless-xhttp-reality"])
 
 
 def xray_template(p):
@@ -300,7 +345,8 @@ def xray_template(p):
             names.append(n)
     reality = {"show": False, "target": reality_target(p), "serverNames": names,
                "privateKey": p["reality_private"], "shortIds": [p["short_id"]]}
-    shared = xhttp_shared(p) or stealth(p)
+    only = stealth_only(p)
+    shared = (xhttp_shared(p) or stealth(p)) and only is None
     vision_settings = {"clients": [], "decryption": "none"}
     if shared:
         vision_settings["fallbacks"] = [{"dest": XHTTP_SOCKET}]
@@ -309,7 +355,7 @@ def xray_template(p):
                  "streamSettings": {"network": "xhttp", "xhttpSettings": {"path": p["xhttp_path"], "mode": "auto"}},
                  "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}}
                 if shared else
-                {"tag": "vless-xhttp", "port": p["xhttp_port"], "protocol": "vless",
+                {"tag": "vless-xhttp", "port": p["vision_port"] if only else p["xhttp_port"], "protocol": "vless",
                  "settings": {"clients": [], "decryption": "none"},
                  "streamSettings": {"network": "xhttp", "xhttpSettings": {"path": p["xhttp_path"], "mode": "auto"},
                                     "security": "reality", "realitySettings": reality},
@@ -320,13 +366,12 @@ def xray_template(p):
                 "services": ["HandlerService", "StatsService"]},
         "stats": {},
         "policy": {"levels": {"0": {"statsUserUplink": True, "statsUserDownlink": True}}},
-        "inbounds": [
+        "inbounds": ([] if only == "xhttp" else [
             {"tag": "vless-vision", "port": p["vision_port"], "protocol": "vless",
              "settings": vision_settings,
              "streamSettings": {"network": "tcp", "security": "reality", "realitySettings": reality},
              "sniffing": {"enabled": True, "destOverride": ["http", "tls", "quic"], "routeOnly": True}},
-            xhttp_in,
-        ] + ([] if stealth(p) else [
+        ]) + ([] if only == "vision" else [xhttp_in]) + ([] if stealth(p) else [
             {"tag": "hy2", "port": p["hy2_port"], "protocol": "hysteria",
              "settings": {"version": 2, "users": []},
              "streamSettings": dict({"network": "hysteria", "hysteriaSettings": {"version": 2},
@@ -1192,6 +1237,14 @@ def refresh_xray_config(h, p, log=print):
     if "Configuration OK" not in test:
         h.run("rm -f %s" % new, check=False)
         raise LinuxError("Xray تنظیمات جدید را قبول نکرد؛ چیزی عوض نشد:\n%s" % test[-600:])
+    # pv-agent fills the users into exactly the inbounds the template has
+    try:
+        acfg = json.loads(h.run("cat /etc/pv-agent/config.json") or "{}")
+        if acfg.get("xray") is not None and acfg["xray"].get("inbounds") != agent_inbounds(p):
+            acfg["xray"]["inbounds"] = agent_inbounds(p)
+            h.write("/etc/pv-agent/config.json", json.dumps(acfg, indent=1), "600")
+    except (ValueError, LinuxError) as e:
+        log("⚠ تنظیمات pv-agent خوانده نشد: %s" % str(e)[-200:])
     h.run("mv %s %s/template.json && systemctl restart pv-agent" % (new, XRAY_CONF_DIR))
     for _ in range(20):
         time.sleep(2)
@@ -1205,7 +1258,9 @@ def refresh_xray_config(h, p, log=print):
 def agent_inbounds(p):
     """Inbound tag -> protocol, for pv-agent to fill with users."""
     if stealth(p):
-        return {"vless-vision": "vless-vision", "vless-xhttp": "vless"}
+        only = stealth_only(p)
+        return {k: v for k, v in (("vless-vision", "vless-vision"), ("vless-xhttp", "vless"))
+                if not (only == "xhttp" and k == "vless-vision" or only == "vision" and k == "vless-xhttp")}
     return dict({"vless-vision": "vless-vision", "vless-xhttp": "vless", "hy2": "hysteria", "ss": "shadowsocks"},
                 **({"vless-cdn": "vless", "vless-dns": "vless"} if p.get("domain") else {}))
 
@@ -1804,8 +1859,8 @@ def server_entry(name, host, p, awg=True):
         # a reseller's own server: only his users' apps use it (and only it)
         entry["group"] = provision.dedicated_group(p["dedicated"])
     if stealth(p):
-        entry["protocols"] = [x for x in entry["protocols"]
-                              if x["type"] in ("vless-reality-vision", "vless-xhttp-reality")]
+        keep = kept_types(p)
+        entry["protocols"] = [x for x in entry["protocols"] if x["type"] in keep]
         entry["stealth"] = True
     if not PUBLISH_WEAK:
         entry["protocols"] = [x for x in entry["protocols"] if x["type"] not in WEAK_TYPES]
