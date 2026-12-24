@@ -184,3 +184,28 @@ class ShieldWfp(unittest.TestCase):
         self.assertEqual(pc.shield_line(None, 0), "سپر VPN: خاموش")
         text = pc.format_diag({"state": "off", "shield": ["C:\\b.exe"], "shield_state": ok})
         self.assertIn("سپر VPN: 2 برنامه", text)
+
+
+class AccountBar(unittest.TestCase):
+    """Full while volume and time are left; the smaller of the two; colour by it."""
+    GB = 1024 ** 3
+    T = {"start": "2026-12-01 10:00:00", "end": "2026-12-31 10:00:00"}       # 30 days
+
+    def test_smaller_of_volume_and_time(self):
+        cur = dict(self.T, limit_bytes=30 * self.GB, remaining_bytes=500 * 1024 ** 2, seconds_left=25 * 86400)
+        f = pc.left_fraction(cur)
+        self.assertAlmostEqual(f, 500 / (30 * 1024))
+        self.assertEqual(pc.bar_level(f), "critical")
+        cur = dict(self.T, limit_bytes=30 * self.GB, remaining_bytes=29 * self.GB, seconds_left=3 * 86400)
+        self.assertAlmostEqual(pc.left_fraction(cur), 0.1)
+
+    def test_only_one(self):
+        self.assertAlmostEqual(pc.left_fraction({"limit_bytes": 10, "used_bytes": 5}), 0.5)
+        self.assertAlmostEqual(pc.left_fraction(dict(self.T, seconds_left=15 * 86400)), 0.5)
+        self.assertIsNone(pc.left_fraction({"end": "x", "start": "y", "seconds_left": 1}))
+        self.assertIsNone(pc.left_fraction({}))
+
+    def test_colours(self):
+        for f, want in ((1, "ok"), (0.51, "ok"), (0.5, "half"), (0.21, "half"), (0.2, "low"),
+                        (0.11, "low"), (0.1, "critical"), (0, "critical")):
+            self.assertEqual(pc.bar_level(f), want, f)

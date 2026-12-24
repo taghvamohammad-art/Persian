@@ -413,7 +413,9 @@ QPushButton:hover { background: rgba(255,255,255,0.14); }
 #Profile { font-size: 13pt; font-weight: bold; color: #2EE6C5; }
 QProgressBar { background: rgba(255,255,255,0.10); border: none; border-radius: 4px; max-height: 8px; }
 QProgressBar::chunk { background: #2EE6C5; border-radius: 4px; }
-QProgressBar[low="true"]::chunk { background: #F5C451; }
+QProgressBar[level="half"]::chunk { background: #FFC857; }
+QProgressBar[level="low"]::chunk { background: #FF9F43; }
+QProgressBar[level="critical"]::chunk { background: #FF5A5F; }
 QListWidget { background: #0B2F45; border: 1px solid rgba(255,255,255,0.18); border-radius: 10px; }
 QDialog, QMessageBox, QInputDialog { background: #0B2F45; }
 QMessageBox QLabel { color: #FFFFFF; min-width: 260px; }
@@ -701,6 +703,32 @@ def route_ok(via, adapter):
     """Windows' internet route goes through the VPN adapter (as the service checks)."""
     v, a = (via or "").lower(), (adapter or "").lower()
     return bool(a) and (v == a or a in v)
+
+
+def left_fraction(cur):
+    """The account bar: full while volume and time are left; the smaller of
+    the two (the account ends with whichever runs out first). None: neither."""
+    parts = []
+    limit, remaining = cur.get("limit_bytes"), cur.get("remaining_bytes")
+    if limit and remaining is None and cur.get("used_bytes") is not None:
+        remaining = limit - cur["used_bytes"]
+    if limit and remaining is not None:
+        parts.append(min(1.0, max(0.0, remaining / limit)))
+    try:
+        fmt = "%Y-%m-%d %H:%M:%S"
+        import datetime
+        total = (datetime.datetime.strptime(cur["end"], fmt)
+                 - datetime.datetime.strptime(cur["start"], fmt)).total_seconds()
+        if total > 0 and cur.get("seconds_left") is not None:
+            parts.append(min(1.0, max(0.0, cur["seconds_left"] / total)))
+    except (KeyError, TypeError, ValueError):
+        pass
+    return min(parts) if parts else None
+
+
+def bar_level(frac):
+    """Over 50 % green, 20-50 % yellow, 10-20 % orange, 10 % or less red (as on Android)."""
+    return "ok" if frac > 0.5 else "half" if frac > 0.2 else "low" if frac > 0.1 else "critical"
 
 
 STATE_COLOURS = {"on": "#2EE6C5", "busy": "#F5C451", "off": "#FFFFFF"}
@@ -1326,16 +1354,17 @@ class Window(QWidget):
         self.l_profile.setText(cur.get("display") or cur.get("profile") or "بدون اشتراک فعال")
         lines = ["وضعیت: %s" % state]
         limit, used = cur.get("limit_bytes"), cur.get("used_bytes")
-        if cur and limit:
-            frac = min(1.0, (used or 0) / limit)
-            self.bar.setValue(int(frac * 1000))
-            self.bar.setProperty("low", frac > 0.85)
+        left = left_fraction(cur) if cur else None
+        if left is not None:
+            self.bar.setValue(int(left * 1000))
+            self.bar.setProperty("level", bar_level(left))
             self.bar.style().unpolish(self.bar)
             self.bar.style().polish(self.bar)
             self.bar.show()
-            lines.append("مصرف: %s از %s" % (gib(used or 0), gib(limit)))
         else:
             self.bar.hide()
+        if cur and limit:
+            lines.append("مصرف: %s از %s" % (gib(used or 0), gib(limit)))
         if cur:
             if cur.get("remaining_bytes") is not None or limit is None:
                 lines.append("حجم باقی‌مانده: %s" % gib(cur.get("remaining_bytes")))

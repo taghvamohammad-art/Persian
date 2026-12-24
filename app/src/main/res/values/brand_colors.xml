@@ -7,6 +7,10 @@
     <color name="brand_on_accent">#04211C</color>
     <color name="brand_warn">#FFC857</color>
     <color name="brand_error">#FF9A9A</color>
+    <!-- account bar by what is left: brand_accent, then these -->
+    <color name="brand_bar_half">#FFC857</color>
+    <color name="brand_bar_low">#FF9F43</color>
+    <color name="brand_bar_critical">#FF5A5F</color>
     <color name="brand_text">#FFFFFF</color>
     <color name="brand_text_dim">#B3FFFFFF</color>
     <color name="brand_text_faint">#80FFFFFF</color>

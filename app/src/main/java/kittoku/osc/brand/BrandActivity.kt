@@ -814,14 +814,22 @@ class BrandActivity : AppCompatActivity() {
                 binding.remainingValue.text = Fa.gb(remaining)
                 binding.remainingText.text =
                     getString(R.string.brand_used_of, Fa.gb(cur.usedBytes), Fa.gb(limit))
-                binding.usageBar.visibility = View.VISIBLE
-                binding.usageBar.progress = ((remaining.toDouble() / limit) * 1000).toInt().coerceIn(0, 1000)
-                // amber bar when less than 10 % is left
-                binding.usageBar.setIndicatorColor(ContextCompat.getColor(this,
-                    if (remaining * 10 < limit) R.color.brand_warn else R.color.brand_accent))
             } else {
                 binding.remainingValue.text = "∞"
                 binding.remainingText.text = getString(R.string.brand_used, Fa.gb(cur.usedBytes))
+            }
+            // full while volume and time are left; the smaller of the two, coloured by it
+            val left = UsageLevel.leftFraction(limit, remaining, cur.start, cur.end, cur.secondsLeft)
+            if (left != null) {
+                binding.usageBar.visibility = View.VISIBLE
+                binding.usageBar.progress = (left * 1000).toInt().coerceIn(0, 1000)
+                binding.usageBar.setIndicatorColor(ContextCompat.getColor(this, when (UsageLevel.level(left)) {
+                    UsageLevel.Level.OK -> R.color.brand_accent
+                    UsageLevel.Level.HALF -> R.color.brand_bar_half
+                    UsageLevel.Level.LOW -> R.color.brand_bar_low
+                    UsageLevel.Level.CRITICAL -> R.color.brand_bar_critical
+                }))
+            } else {
                 binding.usageBar.visibility = View.GONE
             }
             binding.endText.text = Fa.dateTime(cur.end)?.let { getString(R.string.brand_ends_at, it) } ?: ""
