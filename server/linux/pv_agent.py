@@ -1055,8 +1055,10 @@ class Agent:
             try:
                 now = self.awg.transfer()
             except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-                log.warning("awg transfer: %s", e)
-                now = {}
+                # the last good counters stay: with them gone, the next round
+                # would bill every peer's whole total again
+                log.warning("awg transfer: %s (counted in the next round)", e)
+                return total
             prev = self.state.setdefault("awg_transfer", {})
             peers = getattr(self, "awg_peers", {})
             for pub, (rx, tx) in now.items():

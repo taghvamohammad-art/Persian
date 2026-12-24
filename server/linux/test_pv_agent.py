@@ -335,6 +335,32 @@ class AgentTests(unittest.TestCase):
         finally:
             pa.session_states = real
 
+    def test_awg_counter_failure_does_not_bill_twice(self):
+        """One failed read of AmneziaWG's counters: the next round counts what
+        moved since the last good read, not the peer's whole total again."""
+        agent, srv = self.make({})
+
+        class Awg:
+            now = {}
+
+            def transfer(self):
+                if self.now is None:
+                    raise RuntimeError("awg: busy")
+                return dict(self.now)
+
+        agent.xray = None
+        agent.awg = Awg()
+        agent.awg_peers = {"K": ("25G00001", "10.64.1.2/32")}
+        key = "25g00001|amneziawg"
+        agent.awg.now = {"K": (1000, 5000)}
+        self.assertEqual(agent.collect(), {key: [1000, 5000]})
+        agent.awg.now = None
+        self.assertEqual(agent.collect(), {})
+        agent.awg.now = {"K": (1100, 5700)}
+        self.assertEqual(agent.collect(), {key: [100, 700]})       # what moved meanwhile, once
+        agent.awg.now = {"K": (10, 20)}                            # interface made again: from zero
+        self.assertEqual(agent.collect(), {key: [10, 20]})
+
     def test_ended_user_stays_out_until_his_profiles_change(self):
         agent, srv = self.make({})
         users = {"25g00001": "a"}
