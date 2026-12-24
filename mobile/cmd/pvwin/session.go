@@ -78,7 +78,7 @@ func (s *session) set(state string, protocols []string, err string) {
 		adapter = s.adapter
 	}
 	s.mu.Unlock()
-	guard.state(state == "connected")
+	guard.state(adapter)
 	hot.vpn(adapter)
 }
 

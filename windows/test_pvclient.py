@@ -158,3 +158,29 @@ class EngineLookTable(unittest.TestCase):
             self.assertIn(k, pc.STATE_COLOURS)
             self.assertIn(k, pc.STATE_HINTS)
             self.assertIn(k, pc.TRAY_COLOURS)
+
+
+class ShieldWfp(unittest.TestCase):
+    def test_launcher_brings_the_browser(self):
+        base = os.path.join(os.sep, "x", "Opera")
+        files = {os.path.join(base, "115.0.5322.68", "opera.exe"), os.path.join(base, "114.0.1", "opera.exe")}
+        got = pc.expand_shield([os.path.join(base, "launcher.exe")],
+                               listdir=lambda d: ["115.0.5322.68", "114.0.1", "localization", "x.1"],
+                               isfile=lambda f: f in files)
+        self.assertEqual(len(got), 3)
+        self.assertTrue(all(f in got for f in files))
+        self.assertEqual(pc.expand_shield([os.path.join(base, "chrome.exe")], listdir=lambda d: 1 / 0),
+                         [os.path.join(base, "chrome.exe")])
+
+    def test_problem_and_line(self):
+        ok = {"mode": "wfp", "filters": 24, "programs": 2}
+        self.assertEqual(pc.shield_problem(ok, 2), "")
+        self.assertEqual(pc.shield_problem(None, 2), "")                 # an older service
+        self.assertEqual(pc.shield_problem({"mode": "netsh", "error": "x"}, 0), "")
+        self.assertIn("ESET", pc.shield_problem({"mode": "netsh", "error": "WFP open: 0x5"}, 1))
+        self.assertIn("a.exe", pc.shield_problem(dict(ok, skipped=["C:\\a.exe"]), 2))
+        self.assertIn("24 فیلتر WFP ✓", pc.shield_line(ok, 2))
+        self.assertIn("✗ netsh", pc.shield_line({"mode": "netsh", "error": "e"}, 1))
+        self.assertEqual(pc.shield_line(None, 0), "سپر VPN: خاموش")
+        text = pc.format_diag({"state": "off", "shield": ["C:\\b.exe"], "shield_state": ok})
+        self.assertIn("سپر VPN: 2 برنامه", text)

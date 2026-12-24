@@ -86,6 +86,26 @@ jobs:
           python windows/svc_smoke.py ${{ github.run_number }}
           if ($LASTEXITCODE -ne 0) { exit 1 }
           windows/pvwin.exe uninstall
+      - name: Shield through the VPN adapter only (WFP, real traffic)
+        shell: pwsh
+        run: |
+          $copy = Join-Path $env:TEMP "pvshield\curl.exe"
+          function Reaches { & $copy -sS -m 15 -o NUL https://www.google.com/generate_204 2>$null; return $LASTEXITCODE -eq 0 }
+          if (-not (Reaches)) { "uninstall left the program blocked"; exit 1 }
+          $up = (Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object RouteMetric | Select-Object -First 1).InterfaceAlias
+          "internet adapter: $up"
+          windows/pvwin.exe wfp-test $copy $up
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Reaches)) { "blocked although it goes through the allowed adapter"; exit 1 }
+          $lo = "Loopback Pseudo-Interface 1"
+          "other adapter: $lo"
+          windows/pvwin.exe wfp-test $copy $lo
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (Reaches) { "reaches the internet outside the allowed adapter"; exit 1 }
+          windows/pvwin.exe wfp-clear
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if (-not (Reaches)) { "still blocked after clear"; exit 1 }
+          "shield ok"
       - name: Build number
         shell: pwsh
         run: |

@@ -3,29 +3,38 @@
 package main
 
 // "سپر VPN" (shield): programs that may reach the internet only through
-// the VPN. While the tunnel is not connected (off, probing, retrying, the
-// service just started, the user disconnected) Windows Firewall blocks
-// all their outgoing traffic; while it is connected only their IPv6
-// traffic is blocked (the tunnel carries IPv4 only, so IPv6 would leak).
-// The list survives restarts in ProgramData; the rules stay in place if
-// the service dies, so the failure is a closed door, not a leak.
+// the VPN adapter. The filters go straight into the Windows Filtering
+// Platform (wfp_windows.go), so they hold whatever firewall or antivirus
+// runs (ESET, Kaspersky… replace Windows Firewall, and netsh rules then do
+// nothing). Off, probing, retrying, or connected while Windows sends
+// traffic out of another adapter: the program has no internet. The list
+// survives restarts in ProgramData; the filters are persistent, so if the
+// service dies the door stays closed, not open.
+//
+// If WFP refuses (it should not), the old Windows Firewall rules are put
+// instead and the status says so.
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 const shieldRule = "PersianVPN Shield"
 
 type shield struct {
-	mu        sync.Mutex
-	programs  []string
-	applied   string // what the firewall holds now (key of programs + state)
-	connected bool
+	mu       sync.Mutex
+	programs []string
+	applied  string // what WFP holds now (key of programs + adapter)
+	adapter  string // the VPN adapter while connected, "" otherwise
+	mode     string // "wfp", "netsh" (WFP refused) or "" (nothing to do)
+	result   wfpResult
+	netshOld bool // the old Windows Firewall rules were removed
 }
 
 var guard shield
@@ -57,7 +66,7 @@ func cleanPrograms(in []string) []string {
 	return out
 }
 
-// shieldRules: the netsh "add rule" argument lists for one state.
+// shieldRules: the netsh "add rule" argument lists (only if WFP refuses).
 func shieldRules(programs []string, connected bool) [][]string {
 	var out [][]string
 	for _, p := range programs {
@@ -70,6 +79,10 @@ func shieldRules(programs []string, connected bool) [][]string {
 		}
 	}
 	return out
+}
+
+func deleteNetshRules() {
+	hidden("netsh", "advfirewall", "firewall", "delete", "rule", "name="+shieldRule).Run()
 }
 
 func (g *shield) load() {
@@ -108,13 +121,19 @@ func (g *shield) list() []string {
 	return append([]string{}, g.programs...)
 }
 
-// state follows the tunnel: called on every state change of the session.
-func (g *shield) state(connected bool) {
+// state follows the tunnel: called on every state change of the session
+// with the VPN adapter ("" when not connected).
+func (g *shield) state(adapter string) {
 	g.mu.Lock()
-	changed := g.connected != connected
-	g.connected = connected
+	g.adapter = adapter
 	g.mu.Unlock()
-	if changed {
+	g.apply()
+}
+
+// loop applies again now and then: after a failure (WFP not started yet
+// at boot), and when the VPN adapter was made again (a new LUID).
+func (g *shield) loop() {
+	for range time.Tick(10 * time.Second) {
 		g.apply()
 	}
 }
@@ -122,16 +141,50 @@ func (g *shield) state(connected bool) {
 func (g *shield) apply() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	key := strings.Join(g.programs, "|")
-	if g.connected {
-		key += "|connected"
-	}
+	luid, _ := luidOf(g.adapter) // not there (yet): 0, nothing gets through
+	key := strings.Join(g.programs, "|") + fmt.Sprintf("|%x", luid)
 	if key == g.applied {
 		return
 	}
-	hidden("netsh", "advfirewall", "firewall", "delete", "rule", "name="+shieldRule).Run()
-	for _, args := range shieldRules(g.programs, g.connected) {
+	if len(g.programs) == 0 && g.applied == "" && g.netshOld {
+		return
+	}
+	res := wfpApply(g.programs, luid)
+	g.result = res
+	if res.Error == "" {
+		if !g.netshOld || g.mode == "netsh" {
+			deleteNetshRules() // the rules of older versions (and of a fallback)
+			g.netshOld = true
+		}
+		g.mode = "wfp"
+		g.applied = key
+		return
+	}
+	// WFP refused: Windows Firewall rules, and try WFP again on the next loop
+	deleteNetshRules()
+	for _, args := range shieldRules(g.programs, g.adapter != "") {
 		hidden("netsh", args...).Run()
 	}
-	g.applied = key
+	g.mode = "netsh"
+	g.applied = ""
+}
+
+// report: what the status and the test screen show.
+func (g *shield) report() map[string]any {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]any{"mode": g.mode, "filters": g.result.Filters, "programs": g.result.Programs}
+	if g.result.Error != "" {
+		out["error"] = g.result.Error
+	}
+	if len(g.result.Skipped) > 0 {
+		out["skipped"] = g.result.Skipped
+	}
+	return out
+}
+
+// clear: everything of the shield off (uninstall).
+func (g *shield) clear() error {
+	deleteNetshRules()
+	return wfpClear()
 }

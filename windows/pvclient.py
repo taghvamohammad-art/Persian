@@ -605,6 +605,61 @@ def clean_shield(paths):
     return sorted(out, key=lambda x: os.path.basename(x).lower())
 
 
+# browsers started through a launcher run from a folder named by version:
+# the shield needs that file too (and again after the browser updates)
+LAUNCHED_BROWSERS = {"opera.exe", "opera_gx.exe", "browser.exe"}
+
+
+def expand_shield(paths, listdir=os.listdir, isfile=os.path.isfile):
+    """The shield's list as sent to the service: each launcher.exe with the
+    browser it starts (…\\<version>\\opera.exe, Yandex's browser.exe)."""
+    import re
+    extra = []
+    for p in paths:
+        if os.path.basename(p).lower() != "launcher.exe":
+            continue
+        base = os.path.dirname(p)
+        try:
+            subs = listdir(base)
+        except OSError:
+            continue
+        for sub in subs:
+            if not re.fullmatch(r"\d+(\.\d+)+", sub):
+                continue
+            for exe in LAUNCHED_BROWSERS:
+                f = os.path.join(base, sub, exe)
+                if isfile(f):
+                    extra.append(f)
+    return clean_shield(list(paths) + extra)
+
+
+def shield_problem(st, n):
+    """A warning when the shield is on but does not hold ("" when it does)."""
+    if not n or not st:
+        return ""
+    if st.get("mode") == "netsh":
+        return ("⚠ سپر در لایه‌ی فیلتر ویندوز (WFP) گذاشته نشد و فقط به دیوار آتش ویندوز سپرده شد؛ "
+                "با ESET و آنتی‌ویروس‌های مشابه کار نمی‌کند.\n%s" % st.get("error", ""))
+    if st.get("skipped"):
+        return "⚠ این برنامه‌ها پیدا نشدند و سپر ندارند:\n" + "\n".join(st["skipped"])
+    return ""
+
+
+def shield_line(st, n):
+    """The test report's line for the shield."""
+    if not n:
+        return "سپر VPN: خاموش"
+    if not st:
+        return "سپر VPN: %d برنامه" % n
+    if st.get("mode") == "wfp" and not st.get("error"):
+        line = "سپر VPN: %d برنامه · %d فیلتر WFP ✓" % (st.get("programs", 0), st.get("filters", 0))
+    else:
+        line = "سپر VPN: %d برنامه · ✗ %s %s" % (n, st.get("mode") or "-", st.get("error", ""))
+    if st.get("skipped"):
+        line += " · پیدا نشد: " + "، ".join(os.path.basename(x) for x in st["skipped"])
+    return line
+
+
 PROTOCOL_LABELS = {"vless-reality-vision": "Reality", "vless-xhttp-reality": "XHTTP", "hysteria2": "Hysteria2",
                    "shadowsocks-2022": "Shadowsocks", "amneziawg": "AmneziaWG", "vless-xhttp-cdn": "CDN",
                    "vless-dns": "DNS"}
@@ -700,6 +755,8 @@ def format_diag(d, user=""):
     if h.get("on"):
         out.append("هات‌اسپات: روشن · اشتراک از %s%s" % (h.get("shared") or "-",
                                                      " · ✗ %s" % h["error"] if h.get("error") else ""))
+    if d.get("shield") is not None:
+        out.append(shield_line(d.get("shield_state"), len(d.get("shield") or [])))
     if d.get("route_via"):
         through = d.get("adapter") and route_ok(d["route_via"], d["adapter"])
         out.append("مسیر اینترنت ویندوز: %s %s" % (d["route_via"], "✓ (از VPN)" if through else
@@ -942,8 +999,8 @@ class ShieldDialog(QDialog):
                                        for i in range(self.list.count())])
         row.addWidget(clear)
         lay.addLayout(row)
-        note = QLabel("دیوار آتش ویندوز (Windows Firewall) باید روشن باشد. برنامه‌ای که در «خارج از VPN» "
-                      "است نمی‌تواند در سپر هم باشد.")
+        note = QLabel("سپر در لایه‌ی فیلتر خود ویندوز (WFP) کار می‌کند و به فایروال یا آنتی‌ویروس "
+                      "(مثل ESET) بستگی ندارد. برنامه‌ای که در «خارج از VPN» است نمی‌تواند در سپر هم باشد.")
         note.setWordWrap(True)
         note.setObjectName("Hint")
         lay.addWidget(note)
@@ -1325,9 +1382,11 @@ class Window(QWidget):
     def shield(self):
         return clean_shield(self.state.get("shield") or [])
 
-    def show_shield(self):
+    def show_shield(self, st=None):
         n = len(self.shield())
-        self.b_shield.setText("🛡 سپر VPN" + (" (%d)" % n if n else ""))
+        problem = shield_problem(st, n)
+        self.b_shield.setText("🛡 سپر VPN" + (" (%d)" % n if n else "") + (" ⚠" if problem else ""))
+        self.b_shield.setToolTip(problem)
 
     def edit_shield(self):
         d = ShieldDialog(self, self.shield())
@@ -1338,14 +1397,17 @@ class Window(QWidget):
         bypass = [b for b in self.bypass() if b.lower() not in names]
         moved = len(bypass) != len(self.bypass())
         try:
-            r = service("shield", timeout=20, programs=new)
+            r = service("shield", timeout=30, programs=expand_shield(new))
             if not r.get("ok"):
                 raise OSError(r.get("error") or "?")
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, "سرویس VPN جواب نداد؛ سپر ذخیره نشد.\n%s" % e)
             return
         self.set_state(shield=new, bypass=bypass)
-        self.show_shield()
+        self.show_shield(r.get("shield_state"))
+        problem = shield_problem(r.get("shield_state"), len(new))
+        if problem:
+            QMessageBox.warning(self, APP_NAME, problem)
         self.show_bypass()
         if moved:
             QMessageBox.information(self, APP_NAME, "برنامه‌هایی که در سپر گذاشتید از «خارج از VPN» برداشته شدند.")
@@ -1356,8 +1418,9 @@ class Window(QWidget):
         """The service keeps its own copy; send ours once in case it was reinstalled."""
         try:
             r = service("status")
-            if sorted(p.lower() for p in (r.get("shield") or [])) != sorted(p.lower() for p in self.shield()):
-                service("shield", timeout=20, programs=self.shield())
+            want = expand_shield(self.shield())      # a browser updated: its new version folder
+            if sorted(p.lower() for p in (r.get("shield") or [])) != sorted(p.lower() for p in want):
+                service("shield", timeout=30, programs=want)
         except OSError:
             pass
 
@@ -1469,6 +1532,9 @@ class Window(QWidget):
         if shown:
             self.set_look(*shown)
         self.show_hotspot(r.get("hotspot") or {})
+        if "shield_state" in r and r["shield_state"] != getattr(self, "shield_state", None):
+            self.shield_state = r["shield_state"]
+            self.show_shield(self.shield_state)
 
     def offer_update(self, upd, required=False):
         beta = "🧪 نسخه‌ی آزمایشی (فقط برای تست)\n" if upd.get("testers") else ""

@@ -128,7 +128,8 @@ func handle(req request) map[string]any {
 	v, _ := strconv.Atoi(version)
 	via, _ := routeVia()
 	return map[string]any{"ok": true, "state": state, "protocols": protocols, "error": lastErr, "version": v,
-		"shield": guard.list(), "hotspot": hot.status(), "route_via": via, "adapter": tunnel.adapterNow()}
+		"shield": guard.list(), "shield_state": guard.report(), "hotspot": hot.status(), "route_via": via,
+		"adapter": tunnel.adapterNow()}
 }
 
 // diag: what the app's test screen shows. The engine's own test through
@@ -156,6 +157,8 @@ func diag() map[string]any {
 	}
 	out["probes"] = probes
 	out["hotspot"] = hot.status()
+	out["shield"] = guard.list()
+	out["shield_state"] = guard.report()
 	out["log"] = eventLog()
 	v, _ := strconv.Atoi(version)
 	out["version"] = v
@@ -206,6 +209,7 @@ func serve() error {
 	// the shield is closed from the start: the tunnel is not up yet
 	guard.load()
 	guard.apply()
+	go guard.loop()
 	go hot.loop()
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -344,6 +348,7 @@ func uninstall() error {
 	}
 	defer s.Close()
 	stopService(s)
+	guard.clear() // no shield without the service: the programs get their internet back
 	return s.Delete()
 }
 
@@ -366,6 +371,27 @@ func main() {
 		}
 	case "version":
 		fmt.Println(version)
+	case "wfp-test": // CI: pvwin wfp-test <program.exe> [adapter]   (allowed only through adapter)
+		if len(os.Args) < 3 {
+			err = fmt.Errorf("usage: pvwin wfp-test <program.exe> [adapter]")
+			break
+		}
+		adapter := ""
+		if len(os.Args) > 3 {
+			adapter = os.Args[3]
+		}
+		luid, e := luidOf(adapter)
+		if e != nil {
+			err = e
+			break
+		}
+		res := wfpApply(os.Args[2:3], luid)
+		fmt.Printf("filters %d programs %d skipped %v luid %x\n", res.Filters, res.Programs, res.Skipped, luid)
+		if res.Error != "" {
+			err = fmt.Errorf("%s", res.Error)
+		}
+	case "wfp-clear":
+		err = guard.clear()
 	default:
 		err = svc.Run(serviceName, handler{})
 	}
