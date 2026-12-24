@@ -26,7 +26,7 @@ import urllib.parse
 import urllib.request
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QIcon, QPainter, QPen, QRadialGradient
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
                                QAbstractButton, QPlainTextEdit, QProgressBar, QPushButton, QStackedWidget,
@@ -401,6 +401,7 @@ QWidget { color: #FFFFFF; font-size: 11pt; font-family: Tahoma; }
 #Card { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16); border-radius: 18px; }
 #Title { font-size: 18pt; font-weight: bold; }
 #Hint { color: rgba(255,255,255,0.65); font-size: 10pt; }
+#State { font-size: 16pt; font-weight: bold; }
 QLineEdit { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.22);
             border-radius: 10px; padding: 8px 10px; }
 QLineEdit:focus { border-color: #2EE6C5; }
@@ -647,6 +648,46 @@ def route_ok(via, adapter):
     return bool(a) and (v == a or a in v)
 
 
+STATE_COLOURS = {"on": "#2EE6C5", "busy": "#F5C451", "off": "#FFFFFF"}
+STATE_HINTS = {"on": "برای قطع بزنید", "busy": "برای لغو بزنید", "off": "برای اتصال بزنید"}
+TRAY_COLOURS = {"on": "#2EE6C5", "busy": "#F5C451", "off": "#8A9BA8"}
+
+
+class EngineLook:
+    """What the window shows, from the service's answers only (as on Android).
+    step() gets each status answer (None when the service did not answer) and
+    returns (look, text), or None to leave the window as it is."""
+    MISSES = 2          # unanswered polls in a row before the window says off
+    ROUTE_BAD = 2       # "connected" answers in a row with the route outside the VPN
+
+    def __init__(self):
+        self.misses = 0
+        self.route_bad = 0
+
+    def step(self, r, wanted, preparing=False, look="off"):
+        if r is None:
+            self.misses += 1
+            if self.misses >= self.MISSES and look != "off":
+                return "off", "قطع — سرویس VPN جواب نمی‌دهد"
+            return None
+        self.misses = 0
+        st = r.get("state", "off")
+        if st == "connected":
+            outside = r.get("adapter") and r.get("route_via") and not route_ok(r["route_via"], r["adapter"])
+            self.route_bad = self.route_bad + 1 if outside else 0
+            if self.route_bad >= self.ROUTE_BAD:
+                return "busy", "ترافیک از VPN نمی‌رود؛ اتصال دوباره…"
+            return "on", "متصل"
+        self.route_bad = 0
+        if st == "probing" and wanted:
+            return "busy", "در حال انتخاب بهترین سرور…"
+        if st == "retry" and wanted:
+            return "busy", "در حال اتصال دوباره…"
+        if st == "off" and not preparing and look != "off":
+            return "off", "قطع"
+        return None
+
+
 def format_diag(d, user=""):
     """The test report (text, the same sections as the Android app's)."""
     import platform
@@ -711,11 +752,12 @@ def format_diag(d, user=""):
 
 
 class PowerButton(QAbstractButton):
-    """The round connect button, drawn: a disc with a power sign and a word,
-    a soft glow when connected and a turning arc while connecting."""
+    """The round connect button, drawn: a disc with a power sign (no word: the
+    state is written under it, as on Android), a soft glow when connected,
+    a turning arc while connecting and grey when off."""
     SIZE = 184
     LOOK = {   # ring, disc centre, disc edge, sign and word
-        "off": ("#2EE6C5", "#16465F", "#0C2D42", "#2EE6C5"),
+        "off": ("#8A9BA8", "#23394A", "#142838", "#A9B8C3"),
         "busy": ("#F5C451", "#2A3F4F", "#132837", "#F5C451"),
         "on": ("#2EE6C5", "#45F0D2", "#14B89A", "#04211C"),
     }
@@ -733,6 +775,7 @@ class PowerButton(QAbstractButton):
     def set_state(self, state, word):
         self.state, self.word = state, word
         self.setAccessibleName(word)
+        self.setToolTip(word)
         self.update()
 
     def _tick(self):
@@ -799,19 +842,15 @@ class PowerButton(QAbstractButton):
             p.setPen(QPen(col, 3 if self.state == "on" else 4))
             p.setBrush(Qt.NoBrush)
             p.drawEllipse(rect)
-        # power sign
-        s = r * 0.30
-        sc = QPointF(c.x(), c.y() - r * 0.16)
-        p.setPen(QPen(QColor(ink), 6, Qt.SolidLine, Qt.RoundCap))
+        # power sign, in the middle
+        s = r * 0.36
+        sc = QPointF(c.x(), c.y() + s * 0.12)
+        ink_c = QColor(ink)
+        if hover and self.state == "off":
+            ink_c = QColor("#2EE6C5")
+        p.setPen(QPen(ink_c, 7, Qt.SolidLine, Qt.RoundCap))
         p.drawArc(QRectF(sc.x() - s, sc.y() - s, 2 * s, 2 * s), 120 * 16, 300 * 16)
-        p.drawLine(QPointF(sc.x(), sc.y() - s * 1.25), QPointF(sc.x(), sc.y() - s * 0.15))
-        # word
-        f = QFont(self.font())
-        f.setPointSize(13)
-        f.setBold(True)
-        p.setFont(f)
-        p.setPen(QColor(ink))
-        p.drawText(QRectF(c.x() - r, c.y() + r * 0.28, 2 * r, r * 0.4), Qt.AlignCenter, self.word)
+        p.drawLine(QPointF(sc.x(), sc.y() - s * 1.3), QPointF(sc.x(), sc.y() - s * 0.2))
         p.end()
 
 
@@ -960,6 +999,9 @@ class Window(QWidget):
         self.poller.timeout.connect(self.poll)
         self.connected = False
         self.wanted = False
+        self.look = "off"
+        self.engine_look = EngineLook()
+        self.tray_icons = {}
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 22, 22, 22)
@@ -980,7 +1022,7 @@ class Window(QWidget):
                 self.e_user.setText(self.state.get("user", ""))
                 self.login_msg.setText("رمز ذخیره‌شده روی این ویندوز خوانده نشد؛ لطفاً دوباره وارد شوید.")
 
-        self.tray = QSystemTrayIcon(self.windowIcon(), self)
+        self.tray = QSystemTrayIcon(self.tray_icon("off"), self)
         menu = QMenu()
         menu.addAction("نمایش", self.showNormal)
         menu.addAction("خروج", self.quit)
@@ -1064,8 +1106,14 @@ class Window(QWidget):
         row.addStretch()
         lay.addLayout(row)
         self.l_state = QLabel("قطع")
+        self.l_state.setObjectName("State")
         self.l_state.setAlignment(Qt.AlignCenter)
+        self.l_state.setWordWrap(True)
         lay.addWidget(self.l_state)
+        self.l_hint = QLabel(STATE_HINTS["off"])
+        self.l_hint.setObjectName("Hint")
+        self.l_hint.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.l_hint)
         card = QFrame()
         card.setObjectName("Card")
         cl = QVBoxLayout(card)
@@ -1396,28 +1444,30 @@ class Window(QWidget):
 
     def poll(self):
         def job():
-            r = self.safe_service("status")
-            if r is not None:
-                self.status_ready.emit(("engine", r))
+            self.status_ready.emit(("engine", self.safe_service("status")))
         threading.Thread(target=job, daemon=True).start()
 
     def on_engine(self, r):
+        """The window follows the service (EngineLook); never a state it did not report."""
+        preparing = self.l_state.text() == "در حال آماده‌سازی…"
+        shown = self.engine_look.step(r, self.wanted, preparing, self.look)
+        if r is None:
+            if shown:
+                self.wanted = self.connected = False
+                self.set_look(*shown)
+            return
         st = r.get("state", "off")
         if st == "connected":
             if not self.connected:
                 self.connected = True
                 self.refresh_account()
             self.wanted = True
-            self.set_look("on", "متصل")
-        elif st == "probing" and self.wanted:
-            self.connected = False
-            self.set_look("busy", "در حال انتخاب بهترین سرور…")
-        elif st == "retry" and self.wanted:
-            self.connected = False
-            self.set_look("busy", "در حال اتصال دوباره…")
-        elif st == "off" and self.wanted and self.l_state.text() != "در حال آماده‌سازی…":
+        elif st == "off" and shown:
             self.wanted = self.connected = False
-            self.set_look("off", "قطع")
+        elif st in ("probing", "retry") and self.wanted:
+            self.connected = False
+        if shown:
+            self.set_look(*shown)
         self.show_hotspot(r.get("hotspot") or {})
 
     def offer_update(self, upd, required=False):
@@ -1437,9 +1487,35 @@ class Window(QWidget):
         threading.Thread(target=job, daemon=True).start()
 
     def set_look(self, state, text):
-        self.big.set_state(state, {"on": "قطع", "busy": "لغو", "off": "اتصال"}[state])
+        self.look = state
+        self.big.set_state(state, STATE_HINTS[state])
         self.l_state.setText(text)
-        self.tray.setToolTip("%s — %s" % (APP_NAME, text)) if hasattr(self, "tray") else None
+        self.l_state.setStyleSheet("color: %s;" % STATE_COLOURS[state])
+        self.l_hint.setText(STATE_HINTS[state])
+        if hasattr(self, "tray"):
+            self.tray.setIcon(self.tray_icon(state))
+            self.tray.setToolTip("%s — %s" % (APP_NAME, text))
+
+    def tray_icon(self, state):
+        """The app icon with a coloured dot: turquoise on, amber connecting, grey off."""
+        if state not in self.tray_icons:
+            pm = QPixmap(64, 64)
+            pm.fill(Qt.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.Antialiasing)
+            base = self.windowIcon()
+            if not base.isNull():
+                p.drawPixmap(0, 0, base.pixmap(64, 64))
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor("#0B5563"))
+                p.drawEllipse(QRectF(4, 4, 56, 56))
+            p.setPen(QPen(QColor("#0A2540"), 4))
+            p.setBrush(QColor(TRAY_COLOURS[state]))
+            p.drawEllipse(QRectF(36, 36, 26, 26))
+            p.end()
+            self.tray_icons[state] = QIcon(pm)
+        return self.tray_icons[state]
 
     def closeEvent(self, e):
         if self.tray.isVisible():

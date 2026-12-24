@@ -124,3 +124,37 @@ def test_hotspot_text():
     assert "Mobile hotspot" in d
     txt = pc.format_diag({"hotspot": {"on": True, "shared": "Persian VPN", "error": ""}})
     assert "هات‌اسپات: روشن · اشتراک از Persian VPN" in txt
+
+
+class EngineLookTable(unittest.TestCase):
+    """The window shows only what the service reports (as on Android)."""
+    AWG = "PersianVPN-AWG"
+
+    def test_connected_and_route(self):
+        e = pc.EngineLook()
+        ok = {"state": "connected", "route_via": self.AWG, "adapter": self.AWG}
+        self.assertEqual(e.step(ok, True, look="busy"), ("on", "متصل"))
+        bad = dict(ok, route_via="Wi-Fi")
+        self.assertEqual(e.step(bad, True, look="on"), ("on", "متصل"))      # one answer: not yet
+        self.assertEqual(e.step(bad, True, look="on")[0], "busy")           # twice: not "متصل"
+        self.assertEqual(e.step(ok, True, look="busy"), ("on", "متصل"))
+
+    def test_service_silent(self):
+        e = pc.EngineLook()
+        self.assertIsNone(e.step(None, True, look="on"))                   # one miss
+        self.assertEqual(e.step(None, True, look="on")[0], "off")
+        self.assertIsNone(pc.EngineLook().step(None, False, look="off"))
+
+    def test_off_and_busy(self):
+        e = pc.EngineLook()
+        self.assertEqual(e.step({"state": "off"}, True, look="on"), ("off", "قطع"))
+        self.assertIsNone(e.step({"state": "off"}, True, preparing=True, look="busy"))
+        self.assertIsNone(e.step({"state": "off"}, False, look="off"))     # keeps an error text
+        self.assertEqual(e.step({"state": "probing"}, True, look="busy")[0], "busy")
+        self.assertEqual(e.step({"state": "retry"}, True, look="on")[0], "busy")
+
+    def test_every_look_has_colour_and_hint(self):
+        for k in ("on", "busy", "off"):
+            self.assertIn(k, pc.STATE_COLOURS)
+            self.assertIn(k, pc.STATE_HINTS)
+            self.assertIn(k, pc.TRAY_COLOURS)
