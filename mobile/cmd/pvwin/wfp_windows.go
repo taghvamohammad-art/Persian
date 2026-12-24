@@ -278,6 +278,7 @@ func (e *wfpEngine) addFilter(n int, layer windows.GUID, weight uint8, action ui
 type appID struct{ blob *fwpByteBlob }
 
 func appIDOf(path string) (appID, error) {
+	path = longPath(path)
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return appID{}, err
@@ -293,6 +294,22 @@ func (a appID) free() {
 	if a.blob != nil {
 		procFreeMemory.Call(uintptr(unsafe.Pointer(&a.blob)))
 	}
+}
+
+// longPath: the full form of a path with short (8.3) names in it, such as
+// C:\Users\RUNNER~1: Windows matches a program by the path it was started
+// from, in full, and the app id of a short path never matches.
+func longPath(path string) string {
+	p, err := windows.UTF16FromString(path)
+	if err != nil {
+		return path
+	}
+	buf := make([]uint16, 1024)
+	n, err := windows.GetLongPathName(&p[0], &buf[0], uint32(len(buf)))
+	if err != nil || n == 0 || int(n) > len(buf) {
+		return path
+	}
+	return windows.UTF16ToString(buf[:n])
 }
 
 // luidOf: the LUID of a network adapter by its name ("" or not found: 0).
